@@ -88,6 +88,10 @@ pub fn pattern_names(pattern: &Pat, names: &mut Vec<Ident>) {
     struct Names<'a>(&'a mut Vec<Ident>);
 
     impl<'ast> Visit<'ast> for Names<'_> {
+        fn visit_pat_guard(&mut self, pattern: &'ast syn::PatGuard) {
+            self.visit_pat(&pattern.pat);
+        }
+
         fn visit_pat_ident(&mut self, pattern: &'ast syn::PatIdent) {
             self.0.push(pattern.ident.clone());
 
@@ -321,8 +325,8 @@ impl<'ast> Visit<'ast> for Captures<'_> {
         for arm in &value.arms {
             self.locals.enter(&[]);
             self.bind(&arm.pat);
-            if let Some((_, guard)) = &arm.guard {
-                self.visit_expr(guard);
+            if let Pat::Guard(pattern) = &arm.pat {
+                self.visit_expr(&pattern.guard);
             }
             self.visit_expr(&arm.body);
             self.locals.leave();

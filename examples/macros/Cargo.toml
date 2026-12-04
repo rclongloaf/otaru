@@ -10,4 +10,4 @@ proc-macro = true
 
 [dependencies]
 otaru = { path = "../..", default-features = false, features = ["compiler"] }
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }

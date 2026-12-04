@@ -32,8 +32,8 @@ From an empty directory, run the following commands.
 ```sh
 cargo new --lib otaru-example-macros
 cd otaru-example-macros
-cargo add otaru@0.1.0 --no-default-features --features compiler
-cargo add syn@2
+cargo add otaru@0.2.0 --no-default-features --features compiler
+cargo add syn@3
 ```
 
 Append this section to `otaru-example-macros/Cargo.toml`.
@@ -118,7 +118,7 @@ cd ..
 cargo new demo
 cd demo
 cargo add otaru-example-macros --path ../otaru-example-macros
-cargo add otaru-protocol@0.1.0
+cargo add otaru-protocol@0.2.0
 ```
 
 Replace `demo/src/main.rs`.
@@ -491,8 +491,8 @@ cargo run --manifest-path examples/Cargo.toml --bin seconds
 ```sh
 cargo new --lib otaru-example-macros
 cd otaru-example-macros
-cargo add otaru@0.1.0 --no-default-features --features compiler
-cargo add syn@2
+cargo add otaru@0.2.0 --no-default-features --features compiler
+cargo add syn@3
 ```
 
 Добавьте секцию в `otaru-example-macros/Cargo.toml`.
@@ -577,7 +577,7 @@ cd ..
 cargo new demo
 cd demo
 cargo add otaru-example-macros --path ../otaru-example-macros
-cargo add otaru-protocol@0.1.0
+cargo add otaru-protocol@0.2.0
 ```
 
 Замените содержимое `demo/src/main.rs`.

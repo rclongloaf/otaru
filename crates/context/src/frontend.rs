@@ -26,6 +26,7 @@ use syn::{
     Expr,
     FnArg,
     Ident,
+    NamedArg,
     Pat,
     Path,
     PathArguments,
@@ -129,7 +130,11 @@ fn callback_bounds(
             };
             let arity = args.inputs.len();
             for context in extra {
-                args.inputs.push(context.ty.clone());
+                args.inputs.push(NamedArg {
+                    attrs: Vec::new(),
+                    name: None,
+                    ty: context.ty.clone(),
+                });
             }
             return Some(arity);
         }
@@ -142,7 +147,7 @@ fn callback_bounds(
                 return Ok(arity);
             }
         }
-        Type::BareFn(value) => {
+        Type::FnPtr(value) => {
             let arity = value.inputs.len();
             for key in extra {
                 let ty = &key.ty;
@@ -462,4 +467,37 @@ pub fn expand_block(engine: &Engine, block_name: &str, input: TokenStream) -> Re
         #(#statements)*
         #protocol::render! { context [#(#entries)*] plan #plan }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_types_keep_their_arity_and_append_context() {
+        let context = [ContextKey {
+            name: parse_quote!(Locale),
+            id: parse_quote!("test::Locale"),
+            ty: parse_quote!(&'static str),
+            lookup: parse_quote!(crate::lookup_locale),
+            pass: parse_quote!(crate::copy_locale),
+            save: parse_quote!(crate::copy_locale),
+            restore: parse_quote!(crate::copy_locale),
+        }];
+        let cases: [(Type, Type); 2] = [
+            (
+                parse_quote!(impl FnOnce(u32) -> bool),
+                parse_quote!(impl FnOnce(u32, &'static str) -> bool),
+            ),
+            (
+                parse_quote!(fn(u32) -> bool),
+                parse_quote!(fn(u32, &'static str) -> bool),
+            ),
+        ];
+        for (mut callback, expected) in cases {
+            let arity = callback_bounds(&mut callback, &mut syn::Generics::default(), &context);
+            assert_eq!(arity.unwrap(), 1);
+            assert_eq!(callback, expected);
+        }
+    }
 }

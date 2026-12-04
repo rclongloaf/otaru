@@ -41,6 +41,36 @@ fn ordinary_binding_analysis_is_independent_of_the_dialect() {
     );
 }
 
+#[test]
+fn match_guards_capture_outer_names_without_leaking_local_bindings() {
+    let block = parse_quote!({
+        match input {
+            Some(item)
+                if {
+                    let fallback = item;
+                    fallback > limit
+                } =>
+            {
+                item + fallback
+            }
+            _ => item,
+        }
+    });
+    let visible = ["input", "item", "fallback", "limit"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let captures = captures(&block, visible).require_complete().unwrap();
+    assert_eq!(
+        captures
+            .bindings
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["input", "limit", "fallback", "item"]
+    );
+}
+
 struct NumberParser(Option<u8>);
 
 impl crate::Plugin for NumberParser {

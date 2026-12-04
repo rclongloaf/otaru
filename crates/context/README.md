@@ -30,10 +30,10 @@ fn context_engine() -> syn::Result<Engine> {
 context::declare_macros!(context_engine, attribute_name = contextual, block_name = view);
 ```
 
-In the calling crate, add `otaru-context` 0.1.0 with the `support` feature. Keep the `otaru-protocol` dependency from the quick start.
+In the calling crate, add `otaru-context` with the `support` feature. Keep the `otaru-protocol` dependency from the quick start.
 
 ```sh
-cargo add otaru-context@0.1.0 --features support
+cargo add otaru-context@0.2.0 --features support
 ```
 
 Add the lookup and value-passing macros to the crate root. A shared `&'static str` can use the same copy operation for passing, saving, and restoring a binding.

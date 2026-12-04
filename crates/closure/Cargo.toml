@@ -10,4 +10,4 @@ description = "Trailing closure arguments for Rust DSLs"
 
 [dependencies]
 otaru-engine = { workspace = true }
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
