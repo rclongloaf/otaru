@@ -1,0 +1,371 @@
+use crate::{
+    Engine,
+    captures,
+};
+use quote::quote;
+use syn::parse_quote;
+
+#[test]
+fn bare_engine_compiles_rust_without_a_context_frontend() {
+    let engine = Engine::new(parse_quote!(::custom_protocol));
+    let block = engine
+        .parse_block(quote! { let scope = 4; scope + 3 })
+        .unwrap();
+    let plan = engine.plan_block(block, Vec::new()).unwrap();
+    assert!(quote!(#plan).to_string().contains("scope + 3"));
+    let call: proc_macro2::TokenStream = "call render()".parse().unwrap();
+    assert!(engine.parse_block(call).is_err());
+    let rust: proc_macro2::TokenStream = "match input { item @ Some(_) => item, _ => None }"
+        .parse()
+        .unwrap();
+    assert!(engine.parse_block(rust).is_ok());
+}
+
+#[test]
+fn ordinary_binding_analysis_is_independent_of_the_dialect() {
+    let block = parse_quote!({
+        let closure = |offset| offset + scale;
+        closure(value)
+    });
+    let visible = ["offset", "scale", "value"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let names = captures(&block, visible)
+        .require_complete()
+        .unwrap()
+        .bindings;
+    assert_eq!(
+        names.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["scale", "value"]
+    );
+}
+
+struct NumberParser(Option<u8>);
+
+impl crate::Plugin for NumberParser {
+    type Parsed = u8;
+    fn keyword(&self) -> &'static str {
+        "number"
+    }
+
+    fn parse(
+        &self,
+        input: syn::parse::ParseStream<'_>,
+        _parser: &crate::ParseContext<'_>,
+    ) -> syn::Result<Option<crate::Operation<u8>>> {
+        let Some(value) = self.0 else { return Ok(None) };
+        let _: syn::Token![!] = input.parse()?;
+        Ok(Some(crate::Operation::new(value)))
+    }
+
+    fn lower(&self, value: u8, _: &mut crate::CompileContext<'_>) -> syn::Result<syn::Expr> {
+        Ok(parse_quote!(#value))
+    }
+}
+
+#[test]
+fn the_graph_orders_competing_parsers_and_rejects_cycles() {
+    let mut engine = Engine::new(parse_quote!(::custom_protocol));
+    let first = engine.register_prefix(NumberParser(Some(1))).unwrap();
+    let second = engine.register_prefix(NumberParser(None)).unwrap();
+    let third = engine.register_prefix(NumberParser(Some(3))).unwrap();
+    let Err(error) = engine.parse_block(quote!(number!)) else {
+        panic!("expected ordering error");
+    };
+    assert!(error.to_string().contains("set the order"));
+    engine.before(second, third).unwrap();
+    engine.before(third, first).unwrap();
+    assert!(
+        engine
+            .before(first, second)
+            .unwrap_err()
+            .to_string()
+            .contains("cycle")
+    );
+    let block = engine.parse_block(quote!(number!)).unwrap();
+    let plan = engine.plan_block(block, Vec::new()).unwrap();
+    assert!(quote!(#plan).to_string().contains("3u8"));
+    assert!(engine.parse_block(quote!(number)).is_err());
+}
+
+#[test]
+fn parsed_operations_belong_to_their_engine() {
+    let mut first = Engine::new(parse_quote!(::custom_protocol));
+    let first_prefix = first.register_prefix(NumberParser(Some(1))).unwrap();
+    let mut second = Engine::new(parse_quote!(::custom_protocol));
+    second.register_prefix(NumberParser(Some(2))).unwrap();
+
+    let block = first.parse_block(quote!(number!)).unwrap();
+    let Err(error) = second.plan_block(block.clone(), Vec::new()) else {
+        panic!("a different engine accepted a parsed operation");
+    };
+    assert!(error.to_string().contains("active DSL prefix"));
+
+    first
+        .replace_prefix(first_prefix, NumberParser(Some(3)))
+        .unwrap();
+    let Err(error) = first.plan_block(block, Vec::new()) else {
+        panic!("a replacement prefix accepted another plugin's operation");
+    };
+    assert!(error.to_string().contains("active DSL prefix"));
+}
+
+struct UnwrapParens;
+
+impl crate::ExprTransform for UnwrapParens {
+    fn name(&self) -> &'static str {
+        "unwrap_parens"
+    }
+
+    fn accepts(&self, expr: &syn::Expr, _: &crate::CompileContext<'_>) -> bool {
+        matches!(expr, syn::Expr::Paren(_))
+    }
+
+    fn transform(
+        &self,
+        expr: &mut syn::Expr,
+        _: &mut crate::TransformContext<'_, '_>,
+    ) -> syn::Result<()> {
+        while let syn::Expr::Paren(paren) = expr {
+            *expr = *std::mem::replace(&mut paren.expr, Box::new(parse_quote!(())));
+        }
+        Ok(())
+    }
+}
+
+struct TraceBranches;
+
+impl crate::ExprTransform for TraceBranches {
+    fn name(&self) -> &'static str {
+        "trace_branches"
+    }
+
+    fn accepts(&self, expr: &syn::Expr, _: &crate::CompileContext<'_>) -> bool {
+        matches!(expr, syn::Expr::If(_))
+    }
+
+    fn transform(
+        &self,
+        expr: &mut syn::Expr,
+        _: &mut crate::TransformContext<'_, '_>,
+    ) -> syn::Result<()> {
+        let syn::Expr::If(branch) = expr else {
+            unreachable!();
+        };
+        branch.then_branch.stmts.insert(0, parse_quote!(trace();));
+        Ok(())
+    }
+}
+
+#[test]
+fn transforms_match_the_expression_produced_by_earlier_plugins() {
+    let mut engine = Engine::new(parse_quote!(::custom_protocol));
+    let trace = engine.register_transform(TraceBranches);
+    let unwrap = engine.register_transform(UnwrapParens);
+    engine.before(unwrap, trace).unwrap();
+    let block = engine
+        .parse_block(quote!((if flag { 1 } else { 0 })))
+        .unwrap();
+    let plan = engine.plan_block(block, Vec::new()).unwrap();
+    assert!(
+        quote!(#plan)
+            .to_string()
+            .contains("if flag { trace () ; 1 }")
+    );
+}
+
+#[test]
+fn a_child_plan_cannot_consume_an_error_from_a_sibling() {
+    struct Fails;
+    impl crate::Plugin for Fails {
+        type Parsed = ();
+        fn keyword(&self) -> &'static str {
+            "invalid"
+        }
+        fn parse(
+            &self,
+            _: syn::parse::ParseStream<'_>,
+            _: &crate::ParseContext<'_>,
+        ) -> syn::Result<Option<crate::Operation<()>>> {
+            Ok(Some(crate::Operation::new(())))
+        }
+        fn lower(&self, (): (), _: &mut crate::CompileContext<'_>) -> syn::Result<syn::Expr> {
+            Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "invalid sibling",
+            ))
+        }
+    }
+
+    struct Child;
+    impl crate::Plugin for Child {
+        type Parsed = syn::Block;
+        fn keyword(&self) -> &'static str {
+            "child"
+        }
+        fn parse(
+            &self,
+            input: syn::parse::ParseStream<'_>,
+            cx: &crate::ParseContext<'_>,
+        ) -> syn::Result<Option<crate::Operation<Self::Parsed>>> {
+            Ok(Some(crate::Operation::new(cx.block(input)?)))
+        }
+        fn lower(
+            &self,
+            block: syn::Block,
+            cx: &mut crate::CompileContext<'_>,
+        ) -> syn::Result<syn::Expr> {
+            match cx.block_plan(block) {
+                Ok(plan) => cx.embed(plan),
+                Err(_) => Ok(parse_quote!(0)),
+            }
+        }
+    }
+
+    let mut engine = Engine::new(parse_quote!(::custom_protocol));
+    engine.register_prefix(Fails).unwrap();
+    engine.register_prefix(Child).unwrap();
+    let parsed = engine.parse_block(quote!(invalid; child { 1 })).unwrap();
+    let Err(error) = engine.plan_block(parsed, Vec::new()) else {
+        panic!("lowering lost a diagnostic");
+    };
+    assert_eq!(error.to_string(), "invalid sibling");
+}
+
+#[test]
+fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
+    struct Prefix(&'static str);
+    impl crate::Plugin for Prefix {
+        type Parsed = ();
+
+        fn keyword(&self) -> &'static str {
+            self.0
+        }
+
+        fn parse(
+            &self,
+            _: syn::parse::ParseStream<'_>,
+            _: &crate::ParseContext<'_>,
+        ) -> syn::Result<Option<crate::Operation<()>>> {
+            Ok(None)
+        }
+
+        fn lower(&self, (): (), _: &mut crate::CompileContext<'_>) -> syn::Result<syn::Expr> {
+            unreachable!()
+        }
+    }
+
+    struct Suffix(&'static str);
+    impl crate::ArgumentSuffix for Suffix {
+        fn keyword(&self) -> &'static str {
+            self.0
+        }
+
+        fn parse(
+            &self,
+            _: syn::parse::ParseStream<'_>,
+            _: &crate::ParseContext<'_>,
+        ) -> syn::Result<Option<syn::Expr>> {
+            Ok(None)
+        }
+    }
+
+    let mut engine = Engine::new(parse_quote!(::custom_protocol));
+    let prefix = engine.register_prefix(NumberParser(Some(1))).unwrap();
+    for keyword in [
+        "@",
+        "?",
+        "if",
+        "gen",
+        "union",
+        "macro_rules",
+        "r#match",
+        "two words",
+    ] {
+        assert!(
+            engine.register_prefix(Prefix(keyword)).is_err(),
+            "{keyword}"
+        );
+        assert!(
+            engine.replace_prefix(prefix, Prefix(keyword)).is_err(),
+            "{keyword}"
+        );
+        assert!(
+            engine.register_suffix(Suffix(keyword)).is_err(),
+            "{keyword}"
+        );
+    }
+    engine.register_prefix(Prefix("#")).unwrap();
+    assert!(engine.register_suffix(Suffix("#")).is_err());
+    engine.register_suffix(Suffix("with")).unwrap();
+
+    let block = engine
+        .parse_block(quote!(match input {
+            item @ Some(_) => (item, number!),
+            _ => (None, 0),
+        }))
+        .unwrap();
+    let plan = engine.plan_block(block, Vec::new()).unwrap();
+    assert!(quote!(#plan).to_string().contains("item @ Some (_)"));
+    assert!(quote!(#plan).to_string().contains("1u8"));
+}
+
+#[test]
+fn callback_boundary_checks_suffix_arguments_in_their_rust_scope() {
+    struct Argument;
+    impl crate::ArgumentSuffix for Argument {
+        fn keyword(&self) -> &'static str {
+            "argument"
+        }
+
+        fn parse(
+            &self,
+            input: syn::parse::ParseStream<'_>,
+            cx: &crate::ParseContext<'_>,
+        ) -> syn::Result<Option<syn::Expr>> {
+            let tokens = cx.normalize_parenthesized(input)?;
+            syn::parse2(tokens).map(Some)
+        }
+    }
+
+    let mut engine = Engine::new(parse_quote!(::custom_protocol));
+    engine.register_suffix(Argument).unwrap();
+    for (tokens, crosses) in [
+        (quote!(f(return 1)), true),
+        (quote!(f() argument(return 1)), true),
+        (quote!(value.f() argument(result?)), true),
+        (quote!(f() argument(|| { return 1 })), false),
+        (
+            quote!('local: loop { f() argument(break 'local 1); }),
+            false,
+        ),
+    ] {
+        let block = engine.parse_block(tokens).unwrap();
+        let result = crate::bindings::check_boundary_in(&block.block, &block.arena);
+        assert_eq!(result.is_err(), crosses);
+        if let Err(error) = result {
+            assert!(error.to_string().contains("generated callback boundary"));
+        }
+    }
+}
+
+#[test]
+fn assignment_and_capture_use_the_same_rust_bindings() {
+    let block = parse_quote!({
+        (r#a, b) = (b, a);
+    });
+    let names = ["a".to_owned(), "b".to_owned()].into_iter().collect();
+    let analysis = captures(&block, names);
+    assert_eq!(analysis.bindings.len(), 2);
+    assert_eq!(analysis.writes.len(), 2);
+    assert!(
+        crate::check_boundary(&parse_quote!({
+            fn nested() {
+                return;
+            }
+            nested();
+        }))
+        .is_ok()
+    );
+}

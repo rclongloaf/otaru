@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["macros"]
+
+[package]
+name = "otaru-examples"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+otaru-example-macros = { path = "macros" }
+otaru-context = { path = "../crates/context", features = ["support"] }
+otaru-protocol = { path = "../crates/protocol" }
+route-handlers = { path = "../crates/engine/tests/fixtures/routes/handlers" }
+route-macros = { path = "../crates/engine/tests/fixtures/routes/macros" }

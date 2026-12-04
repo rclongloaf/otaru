@@ -1,0 +1,14 @@
+[package]
+name = "routes-dialect"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["handlers", "macros"]
+resolver = "3"
+
+[dependencies]
+otaru-protocol = { path = "../../../../protocol" }
+route-handlers = { path = "handlers" }
+route-macros = { path = "macros" }

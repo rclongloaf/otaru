@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/closure", "crates/context", "crates/engine", "crates/protocol"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rclongloaf/otaru"
+publish = ["crates-io"]
+
+[workspace.dependencies]
+otaru-closure = { path = "crates/closure", version = "0.1.0" }
+otaru-context = { path = "crates/context", version = "0.1.0" }
+otaru-engine = { path = "crates/engine", version = "0.1.0" }
+otaru-protocol = { path = "crates/protocol", version = "0.1.0" }
+
+[package]
+name = "otaru"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "A toolkit for building extensible Rust DSLs"
+
+[features]
+default = ["compiler", "support"]
+compiler = ["dep:otaru-engine", "dep:otaru-closure", "otaru-context/compiler"]
+support = ["otaru-context/support"]
+
+[dependencies]
+otaru-closure = { workspace = true, optional = true }
+otaru-context = { workspace = true, optional = true }
+otaru-engine = { workspace = true, optional = true }
+otaru-protocol = { workspace = true }

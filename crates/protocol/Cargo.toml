@@ -1,0 +1,11 @@
+[package]
+name = "otaru-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Token rendering and metadata protocol for the Otaru DSL engine"
+
+[dependencies]

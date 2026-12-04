@@ -1,0 +1,16 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - run: rustup override set 1.95.0
+      - run: cargo test --locked --workspace --all-features
+      - run: cargo check --locked -p otaru --no-default-features --features support
+      - run: cargo test --workspace --manifest-path crates/engine/tests/fixtures/routes/Cargo.toml

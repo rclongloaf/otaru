@@ -1,0 +1,13 @@
+[package]
+name = "otaru-example-macros"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+otaru = { path = "../..", default-features = false, features = ["compiler"] }
+syn = { version = "2", features = ["full"] }

@@ -1,0 +1,14 @@
+[package]
+name = "route-macros"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+otaru = { path = "../../../../../..", default-features = false, features = ["compiler"] }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
