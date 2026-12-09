@@ -1,0 +1,21 @@
+[package]
+name = "otaru-context-dsl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Context syntax, calls and capture analysis for Otaru DSLs"
+
+[features]
+compiler = ["otaru-context/key-macros", "dep:otaru-engine", "dep:proc-macro2", "dep:quote", "dep:syn"]
+support = ["otaru-context/support", "dep:otaru-protocol"]
+
+[dependencies]
+otaru-context.workspace = true
+otaru-engine = { workspace = true, optional = true }
+otaru-protocol = { workspace = true, optional = true }
+proc-macro2 = { version = "1", optional = true }
+quote = { version = "1", optional = true }
+syn = { version = "3", features = ["full", "extra-traits"], optional = true }

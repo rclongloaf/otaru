@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/closure", "crates/context", "crates/engine", "crates/protocol"]
+members = [
+    "crates/closure",
+    "crates/context",
+    "crates/context-dsl",
+    "crates/context-macros",
+    "crates/engine",
+    "crates/protocol",
+]
 
 [workspace.package]
 version = "0.2.0"
@@ -12,7 +19,9 @@ publish = ["crates-io"]
 
 [workspace.dependencies]
 otaru-closure = { path = "crates/closure", version = "0.2.0" }
-otaru-context = { path = "crates/context", version = "0.2.0" }
+otaru-context = { path = "crates/context", version = "0.2.0", default-features = false }
+otaru-context-dsl = { path = "crates/context-dsl", version = "0.2.0" }
+otaru-context-macros = { path = "crates/context-macros", version = "0.2.0" }
 otaru-engine = { path = "crates/engine", version = "0.2.0" }
 otaru-protocol = { path = "crates/protocol", version = "0.2.0" }
 
@@ -28,11 +37,12 @@ description = "A toolkit for building extensible Rust DSLs"
 
 [features]
 default = ["compiler", "support"]
-compiler = ["dep:otaru-engine", "dep:otaru-closure", "otaru-context/compiler"]
-support = ["otaru-context/support"]
+compiler = ["dep:otaru-engine", "dep:otaru-closure", "otaru-context-dsl/compiler"]
+support = ["otaru-context/support", "otaru-context-dsl/support"]
 
 [dependencies]
 otaru-closure = { workspace = true, optional = true }
 otaru-context = { workspace = true, optional = true }
+otaru-context-dsl = { workspace = true, optional = true }
 otaru-engine = { workspace = true, optional = true }
 otaru-protocol = { workspace = true }

@@ -1,12 +1,12 @@
 use otaru::prelude::{
     CompileContext,
     Engine,
-    ExprTransform,
+    ExprTransformPlugin,
     Operation,
     ParseContext,
     Plan,
-    Plugin,
     Predicate,
+    PrefixPlugin,
     TransformContext,
     closure,
     finish,
@@ -23,7 +23,7 @@ use syn::{
 
 struct GetRoute;
 
-impl Plugin for GetRoute {
+impl PrefixPlugin for GetRoute {
     type Parsed = syn::ExprPath;
     fn keyword(&self) -> &'static str {
         "get_route"
@@ -49,7 +49,7 @@ impl Plugin for GetRoute {
 }
 
 struct Literal;
-impl Plugin for Literal {
+impl PrefixPlugin for Literal {
     type Parsed = proc_macro2::TokenStream;
 
     fn keyword(&self) -> &'static str {
@@ -77,7 +77,7 @@ impl Plugin for Literal {
 
 struct PrependTrace(u8);
 
-impl ExprTransform for PrependTrace {
+impl ExprTransformPlugin for PrependTrace {
     fn name(&self) -> &'static str {
         "prepend trace"
     }
@@ -113,7 +113,7 @@ pub fn routes(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         engine.before(first, second)?;
         let block = engine.parse_block(input.into())?;
         let plan = engine.plan_block(block, Vec::new())?;
-        Ok(engine.render(&plan, Default::default()))
+        Ok(engine.render(&plan))
     })())
     .into()
 }

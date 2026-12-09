@@ -1,272 +1,288 @@
-/// Declare a lookup macro for a registered context key.
+/// Pass the enclosing Otaru context to a macro that consumes its bindings.
 ///
-/// Re-export the lookup from the facade used by the dialect, and register its
-/// path and the corresponding Rust type on the compiler side.
+/// The continuation receives `context [..]` followed by the tokens in
+/// `tail`. Use this from an expansion inside a contextual function,
+/// a standalone context block, or a `with_context` body.
 #[macro_export]
-macro_rules! declare_context_key {
-    ($implementation:ident as $name:ident, $key:tt, $id:tt) => {
-        $crate::__otaru_declare_lookup! { [$] $implementation $key $id }
-        #[doc(hidden)]
-        pub use $implementation as $name;
+macro_rules! with_current_context {
+    (then $next:tt tail $tail:tt) => {
+        __otaru_current_context! { v1 then $next tail $tail }
     };
 }
 
-#[doc(hidden)]
+/// Read a key from the active context as a Rust expression.
+///
+/// Pass the path to the key and its companion macro. The key must have a
+/// binding in the enclosing context.
 #[macro_export]
-macro_rules! __otaru_declare_lookup {
-    ([$d:tt] $name:ident $key:tt $id:tt) => {
-        #[doc(hidden)]
-        #[macro_export]
-        macro_rules! $name {
-            (@in_schema $d via:tt [$id $d($d rest:tt)*]
-             then [$d($d next:tt)+] state $d state:tt) => {
-                $d($d next)+! { result yes state $d state }
-            };
-            (@in_schema [$d($d via:tt)+] [$d head:literal $d($d rest:tt)*]
-             then $d next:tt state $d state:tt) => {
-                $d($d via)+! { @in_schema [$d($d via)+] [$d($d rest)*] then $d next state $d state }
-            };
-            (@in_schema $d via:tt [] then [$d($d next:tt)+] state $d state:tt) => {
-                $d($d next)+! { result no state $d state }
-            };
-            (@read $d via:tt [($id [$d name:ident] [$d($d pass:tt)+] $d save:tt $d restore:tt)
-                             $d($d rest:tt)*]) => { $d($d pass)+!($d name) };
-            (@read [$d($d via:tt)+] [$d head:tt $d($d rest:tt)*]) => {
-                $d($d via)+! { @read [$d($d via)+] [$d($d rest)*] }
-            };
-            (@read $d via:tt []) => {
-                ::core::compile_error!(::core::concat!("missing context key ", ::core::stringify!($key)))
-            };
-            (@record $d via:tt [($id $d name:tt $d pass:tt $d save:tt $d restore:tt) $d($d rest:tt)*]
-             then [$d($d next:tt)+] state $d state:tt) => {
-                $d($d next)+! { @selected $d state [($id $d name $d pass $d save $d restore)] }
-            };
-            (@record [$d($d via:tt)+] [$d head:tt $d($d rest:tt)*]
-             then $d next:tt state $d state:tt) => {
-                $d($d via)+! { @record [$d($d via)+] [$d($d rest)*] then $d next state $d state }
-            };
-            (@record $d via:tt [] then [$d($d next:tt)+] state $d state:tt) => {
-                $d($d next)+! { @selected $d state [] }
-            };
-            (@remove $d via:tt [($id $d name:tt $d pass:tt $d save:tt $d restore:tt) $d($d rest:tt)*]
-             kept [$d($d kept:tt)*] then [$d($d next:tt)+] args $d args:tt) => {
-                $d($d next)+! { context [$d($d kept)* $d($d rest)*] payload $d args }
-            };
-            (@remove [$d($d via:tt)+] [$d head:tt $d($d rest:tt)*]
-             kept [$d($d kept:tt)*] then $d next:tt args $d args:tt) => {
-                $d($d via)+! {
-                    @remove [$d($d via)+] [$d($d rest)*]
-                    kept [$d($d kept)* $d head] then $d next args $d args
-                }
-            };
-            (@remove $d via:tt [] kept $d kept:tt then [$d($d next:tt)+] args $d args:tt) => {
-                $d($d next)+! { context $d kept payload $d args }
-            };
+macro_rules! context {
+    (:: $($key:ident)::+ $(,)?) => {
+        $crate::__otaru_read_current! { key [:: $($key)::+] }
+    };
+    ($($key:ident)::+ $(,)?) => {
+        $crate::__otaru_read_current! { key [$($key)::+] }
+    };
+}
+
+/// Run a Rust block with typed context bindings.
+///
+/// `new` starts with an empty context, and `merge` extends the enclosing
+/// context. The initializers use the enclosing scope and run in source order.
+#[macro_export]
+macro_rules! with_context {
+    ($mode:ident $bindings:tt $body:tt) => {
+        $crate::__otaru_expand_context_scope! {
+            mode $mode support [$crate] bindings $bindings body $body
+        }
+    };
+    (@bindings new $bindings:tt body $body:tt) => {
+        $crate::__otaru_with_context_body! { context $bindings body $body }
+    };
+    (@bindings merge $bindings:tt body $body:tt) => {
+        $crate::with_current_context! {
+            then [$crate::__otaru_merge_current_context] tail { replace $bindings body $body }
+        }
+    };
+    (@without lookup $lookup:tt body $body:tt) => {
+        $crate::with_current_context! {
+            then [$crate::__otaru_hide_context_key] tail { lookup $lookup body $body }
         }
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __otaru_read {
-    (context $env:tt payload { lookup [$($lookup:tt)+] }) => {
-        $($lookup)+! { @read [$($lookup)+] $env }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __otaru_shared {
-    ($name:ident) => {
-        $name
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __otaru_mut {
-    ($name:ident) => {
-        &mut *$name
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __otaru_borrow_saved {
-    ($name:ident) => {
-        &$name
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __otaru_no_snapshot {
-    ($name:ident) => {
-        ::core::compile_error!("this context key cannot be retained across a scope")
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __otaru_overlay {
-    (context $env:tt payload { bind [$( ($name:ident [$ty:ty] $value:tt) )*]
-                               replace $entries:tt body $body:tt }) => {{
-        $(let $name: $ty = $crate::__protocol::render!(context $env plan $value);)*
-        $crate::__otaru_overlay!(@merge $env [] $entries $body)
-    }};
-    (@merge [$($env:tt)*] [$($added:tt)*] [] $body:tt) => {
-        $crate::__protocol::render!(context [$($added)* $($env)*] plan $body)
-    };
-    (@merge $env:tt [$($added:tt)*] [([$($lookup:tt)+] $entry:tt) $($rest:tt)*] $body:tt) => {
-        $($lookup)+! {
-            @remove [$($lookup)+] $env kept [] then [$crate::__otaru_overlay]
-            args { added [$($added)* $entry] rest [$($rest)*] body $body }
+macro_rules! __otaru_read_current {
+    (key $key:tt) => {
+        $crate::with_current_context! {
+            then [$crate::__otaru_read_current] tail { key $key }
         }
     };
-    (context $env:tt payload { added $added:tt rest $rest:tt body $body:tt }) => {
-        $crate::__otaru_overlay!(@merge $env $added $rest $body)
+    (context $env:tt key [$($key:tt)+]) => {
+        $($key)+! { @read_current [$($key)+] $env }
+    };
+
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_current_record {
+    (lookup $lookup:tt then $next:tt state $state:tt) => {
+        $crate::with_current_context! {
+            then [$crate::__otaru_current_record]
+            tail { lookup $lookup then $next state $state }
+        }
+    };
+    (context $env:tt lookup $lookup:tt then $next:tt state $state:tt) => {
+        $crate::__otaru_lookup! { $lookup @record $env then $next state $state }
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __otaru_local_call {
-    (context $env:tt payload {
-        target [$target:ident] args [$($arg:tt)*] lookups [$( [$($get:tt)+] )*]
-    }) => {
-        $target(
-            $($crate::__protocol::render!(context $env plan $arg),)*
-            $($crate::__otaru_read! { context $env payload { lookup [$($get)+] } },)*
-        )
+macro_rules! __otaru_merge_current_context {
+    (context $env:tt replace $entries:tt body $body:tt) => {
+        $crate::__otaru_merge_context! {
+            context $env replace $entries then [$crate::__otaru_with_context_body]
+            args { body $body }
+        }
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __otaru_context_probe {
-    (context $env:tt payload { target $target:tt lookup $lookup:tt closures $closures:tt }
-     then $next:tt state $state:tt) => {
-        $crate::__protocol::query! {
-            target $target topic context_schema then [$crate::__otaru_context_probe]
-            state { context $env lookup $lookup closures $closures then $next state $state }
+macro_rules! __otaru_hide_context_key {
+    (context $env:tt lookup $lookup:tt body $body:tt) => {
+        $crate::__otaru_lookup! {
+            $lookup @remove $env kept [] then [$crate::__otaru_hide_context_key]
+            args { body $body }
         }
     };
-    (state { context $env:tt lookup [$($lookup:tt)+] closures $closures:tt then $next:tt state $state:tt }
-     answer { required $required:tt arguments $arguments:tt }) => {
-        $($lookup)+! {
-            @in_schema [$($lookup)+] $required then [$crate::__otaru_context_probe]
-            state { context $env closures $closures arguments $arguments then $next state $state }
-        }
-    };
-    (result yes state { context $env:tt closures $closures:tt arguments $arguments:tt
-                        then [$($next:tt)+] state $state:tt }) => {
-        $($next)+! { result yes state $state }
-    };
-    (result no state { context $env:tt closures $closures:tt arguments $arguments:tt
-                       then $next:tt state $state:tt }) => {
-        $crate::__otaru_context_probe! {
-            @closures context $env closures $closures arguments $arguments then $next state $state
-        }
-    };
-    (result error $error:tt state { context $env:tt closures $closures:tt arguments $arguments:tt
-                                    then [$($next:tt)+] state $state:tt }) => {
-        $($next)+! { result error $error state $state }
-    };
-    (@closures context $env:tt closures [$head:tt $($rest:tt)*]
-     arguments [(ordinary) $($args:tt)*] then $next:tt state $state:tt) => {
-        $crate::__protocol::test_items! {
-            context $env predicate $head then [$crate::__otaru_context_probe]
-            state { context $env closures [$($rest)*] arguments [$($args)*] then $next state $state }
-        }
-    };
-    (@closures context $env:tt closures [$head:tt $($rest:tt)*]
-     arguments [(callback $schema:tt) $($args:tt)*] then $next:tt state $state:tt) => {
-        $crate::__otaru_context_probe! {
-            @closures context $env closures [$($rest)*] arguments [$($args)*] then $next state $state
-        }
-    };
-    (@closures context $env:tt closures $closures:tt arguments $arguments:tt
-     then [$($next:tt)+] state $state:tt) => {
-        $($next)+! { result no state $state }
+    (context $env:tt payload { body $body:tt }) => {
+        $crate::with_context! { @bindings new $env body $body }
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __otaru_invoke {
-    (context $env:tt payload { target [$($target:tt)+] function $function:tt render $render:tt facade $facade:tt args $args:tt }) => {
-        $($target)+!(@otaru_call context $env function $function render $render facade $facade args $args)
+macro_rules! __otaru_with_context_body {
+    (context $env:tt body $body:tt) => {
+        $crate::__otaru_install_context! {
+            bindings $env then [$crate::__otaru_define_current_context] body $body
+        }
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __otaru_value_argument {
-    (context $env:tt render [$($render:tt)+] arg [value $body:tt]) => {
-        $($render)+! { context $env plan $body }
-    };
-    (context $env:tt render [$($render:tt)+] arg [closure [$($prefix:tt)*] [$($params:tt)*]
-                                                  [$($output:tt)*] $body:tt]) => {
-        $($prefix)* |$($params)*| $($output)* { $($render)+! { context $env plan $body } }
+macro_rules! __otaru_define_current_context {
+    ([$d:tt] context $env:tt body {$($body:tt)*}) => {
+        #[allow(unused_macros)]
+        macro_rules! __otaru_current_context {
+            (v1 then [$d($d next:tt)+] tail {$d($d tail:tt)*}) => {
+                $d($d next)+! { context $env $d($d tail)* }
+            };
+        }
+        $($body)*
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __otaru_callback_argument {
-    (context $env:tt render [$($render:tt)+] schema $schema:tt arg [value $body:tt]) => {
-        $($render)+! { context $env plan $body }
+macro_rules! __otaru_lookup {
+    ([$($lookup:tt)+] @$op:ident $($input:tt)*) => {
+        $($lookup)+! { @$op [$($lookup)+] $($input)* }
     };
-    (
-        context $env:tt render [$($render:tt)+]
-        schema [$( ($key:tt [$name:ident] $pass:tt $save:tt $restore:tt) )*]
-        arg [closure [$($prefix:tt)*] [$($params:tt)*] [$($output:tt)*] $body:tt]
-    ) => {
-        $($prefix)* |$($params)* $($name,)*| $($output)* {
-            $($render)+! {
-                context [$( ($key [$name] $pass $save $restore) )*]
-                plan $body
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_with_binding {
+    (lookup $lookup:tt then $next:tt state $state:tt) => {
+        $crate::__otaru_current_record! {
+            lookup $lookup then [$crate::__otaru_with_binding] state { lookup $lookup then $next state $state }
+        }
+    };
+    (@selected { lookup $lookup:tt then [$($next:tt)+] state $state:tt }
+     [($id:tt $local:tt $witness:tt)]) => {
+        $($next)+! { binding $local state $state }
+    };
+    (@selected { lookup [$($lookup:tt)+] then $next:tt state $state:tt } []) => {
+        ::core::compile_error!(::core::concat!("missing context key ", ::core::stringify!($($lookup)+)))
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_merge_context {
+    (context $env:tt replace $entries:tt then $next:tt args $args:tt) => {
+        $crate::__otaru_merge_records! {
+            context $env replace $entries then $next args $args
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_bind_paths {
+    (bindings $bindings:tt support $support:tt duplicate $duplicate:literal then $next:tt state $state:tt) => {
+        $crate::__otaru_bind_paths! {
+            @next $bindings support $support duplicate $duplicate
+            then $next state $state seen [] bind [] replace []
+        }
+    };
+    (@next [] support $support:tt duplicate $duplicate:literal then [$($next:tt)+] state $state:tt
+     seen $seen:tt bind $bind:tt replace $replace:tt) => {
+        $($next)+! { state $state bind $bind replace $replace }
+    };
+    (@next [([$($path:tt)+] $local:tt $value:tt) $($rest:tt)*]
+     support $support:tt duplicate $duplicate:literal then $next:tt state $state:tt
+     seen $seen:tt bind $bind:tt replace $replace:tt) => {
+        $($path)+! {
+            @bind_key [$($path)+] $support $seen $duplicate then [$crate::__otaru_bind_paths]
+            state {
+                local $local value $value rest [$($rest)*] support $support duplicate $duplicate
+                then $next state $state seen $seen bind $bind replace $replace
             }
         }
     };
+    (key ($id:tt $ty:tt $marker:tt) state {
+        local [$local:ident] value $value:tt rest $rest:tt support $support:tt duplicate $duplicate:literal
+        then $next:tt state $state:tt seen [$($seen:tt)*]
+        bind [$($bind:tt)*] replace [$($replace:tt)*]
+     }) => {
+        $crate::__otaru_bind_paths! {
+            @next $rest support $support duplicate $duplicate then $next state $state
+            seen [$($seen)* $id] bind [$($bind)* ($local $ty $value)]
+            replace [$($replace)* ($id [$local] $marker)]
+        }
+    };
 }
 
-/// Resolve which lexical context records a generated fragment must retain.
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __otaru_capture_context {
-    (context $env:tt captures $captures:tt then $next:tt state $state:tt) => {
-        $crate::__otaru_capture_context! {
-            @collect context $env rest $captures kept [] then $next state $state
+macro_rules! __otaru_rust_context_body {
+    (state { mode $mode:ident body $body:tt } bind [$(($name:ident [$ty:ty] {$value:expr}))*] replace $entries:tt) => {{
+        $(let $name: $ty = $value;)*
+        $crate::__otaru_rust_context_body! { @$mode entries $entries body $body }
+    }};
+    (@new entries $entries:tt body $body:tt) => {
+        $crate::with_context! { @bindings new $entries body $body }
+    };
+    (@merge entries $entries:tt body $body:tt) => {
+        $crate::with_context! { @bindings merge $entries body $body }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_resolve_schemas {
+    (pending [] resolved $resolved:tt then [$($next:tt)+] state $state:tt) => {
+        $($next)+! { schemas $resolved state $state }
+    };
+    (pending [$first:tt $($rest:tt)*] resolved $resolved:tt then $next:tt state $state:tt) => {
+        $crate::__otaru_resolve_schemas! {
+            @terms $first keys [] pending [$($rest)*] resolved $resolved then $next state $state
         }
     };
-    (@collect context $env:tt rest [] kept $kept:tt then [$($next:tt)+] state $state:tt) => {
-        $($next)+! { @captured $state $kept }
-    };
-    (@collect context $env:tt rest [([$($lookup:tt)+] $test:tt) $($rest:tt)*]
-     kept $kept:tt then $next:tt state $state:tt) => {
-        $crate::__protocol::test! {
-            context $env predicate $test then [$crate::__otaru_capture_context]
-            state { context $env lookup [$($lookup)+] rest [$($rest)*] kept $kept then $next state $state }
+    (@terms [] keys $keys:tt pending $pending:tt resolved [$($resolved:tt)*]
+     then $next:tt state $state:tt) => {
+        $crate::__otaru_resolve_schemas! {
+            pending $pending resolved [$($resolved)* $keys] then $next state $state
         }
     };
-    (result no state {
-        context $env:tt lookup $lookup:tt rest $rest:tt kept $kept:tt then $next:tt state $state:tt
-    }) => {
-        $crate::__otaru_capture_context! { @collect context $env rest $rest kept $kept then $next state $state }
-    };
-    (result yes state {
-        context $env:tt lookup [$($lookup:tt)+] rest $rest:tt kept $kept:tt then $next:tt state $state:tt
-    }) => {
-        $($lookup)+! {
-            @record [$($lookup)+] $env then [$crate::__otaru_capture_context]
-            state { context $env rest $rest kept $kept then $next state $state }
+    (@terms [[$($path:tt)+] $($rest:tt)*] keys $keys:tt pending $pending:tt resolved $resolved:tt
+     then $next:tt state $state:tt) => {
+        $($path)+! {
+            @context_keys v2 then [$crate::__otaru_resolve_schemas]
+            state {
+                path [$($path)+] terms [$($rest)*] keys $keys pending $pending
+                resolved $resolved then $next state $state
+            }
         }
     };
-    (@selected { context $env:tt rest $rest:tt kept [$($kept:tt)*] then $next:tt state $state:tt }
-     [$($record:tt)*]) => {
-        $crate::__otaru_capture_context! {
-            @collect context $env rest $rest kept [$($kept)* $($record)*] then $next state $state
+    (state { path $path:tt terms $terms:tt keys [$($keys:tt)*] pending $pending:tt
+             resolved $resolved:tt then $next:tt state $state:tt }
+     answer [$(($id:tt $layout:ident))*]) => {
+        $crate::__otaru_resolve_schemas! {
+            @terms $terms keys [$($keys)* $(($path $id $layout))*] pending $pending
+            resolved $resolved then $next state $state
+        }
+    };
+}
+
+/// Declare a reusable set of context keys from keys and other sets.
+#[macro_export]
+macro_rules! context_set {
+    (pub $name:ident = $($terms:tt)+) => {
+        $crate::__otaru_context_set! { @split [pub] $name [] [] $($terms)+ }
+    };
+    ($name:ident = $($terms:tt)+) => {
+        $crate::__otaru_context_set! { @split [] $name [] [] $($terms)+ }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_context_set {
+    (@split $vis:tt $name:ident [$($terms:tt)*] [$($term:tt)+] + $($rest:tt)+) => {
+        $crate::__otaru_context_set! { @split $vis $name [$($terms)* [$($term)+]] [] $($rest)+ }
+    };
+    (@split $vis:tt $name:ident $terms:tt $term:tt ;) => {
+        $crate::__otaru_context_set! { @split $vis $name $terms $term }
+    };
+    (@split $vis:tt $name:ident [$($terms:tt)*] [$($term:tt)+]) => {
+        $crate::__otaru_resolve_schemas! {
+            pending [[$($terms)* [$($term)+]]] resolved []
+            then [$crate::__otaru_context_set] state { $vis $name }
+        }
+    };
+    (@split $vis:tt $name:ident $terms:tt [$($term:tt)*] $token:tt $($tail:tt)*) => {
+        $crate::__otaru_context_set! { @split $vis $name $terms [$($term)* $token] $($tail)* }
+    };
+    (schemas [$keys:tt] state { $vis:tt $name:ident }) => {
+        $crate::__otaru_define_context_set! {
+            support [$crate] keys $keys visibility $vis name $name
         }
     };
 }

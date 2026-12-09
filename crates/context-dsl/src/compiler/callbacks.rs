@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use otaru_engine::{
     CompileContext,
-    ExprTransform,
+    ExprTransformPlugin,
     Plan,
     Predicate,
     Shadowing,
@@ -19,12 +19,12 @@ use syn::{
     parse_quote,
 };
 
-use super::ContextKey;
+use super::SchemaKey;
 
 #[derive(Clone)]
 pub(crate) struct Callback {
     pub arity: usize,
-    pub schema: Vec<ContextKey>,
+    pub schema: Vec<SchemaKey>,
 }
 
 #[derive(Default)]
@@ -55,7 +55,7 @@ pub(super) fn callback_for<'a>(
 
 pub(super) struct LocalCallbacks;
 
-impl ExprTransform for LocalCallbacks {
+impl ExprTransformPlugin for LocalCallbacks {
     fn name(&self) -> &'static str {
         "context callback calls"
     }
@@ -115,11 +115,20 @@ impl ExprTransform for LocalCallbacks {
                     .iter()
                     .map(|arg| cx.lowered_expression(arg))
                     .collect::<Vec<_>>();
-                let lookups = target.schema.iter().map(|key| &key.lookup);
+                let keys = target.schema.iter().map(|key| {
+                    let id = &key.id;
+                    let name = &key
+                        .term
+                        .segments
+                        .last()
+                        .expect("a path has a segment")
+                        .ident;
+                    quote!((#id [#name]))
+                });
                 let facade = super::support_path(cx.engine())?;
                 Plan::emit(
                     parse_quote!(#facade::__otaru_local_call),
-                    quote!(target [#name] args [#(#args)*] lookups [#([#lookups])*]),
+                    quote!(target [#name] args [#(#args)*] keys [#(#keys)*]),
                 )
             };
             let plan = cx.choice_plan(enabled, plan, cx.lowered_expression(&Expr::Call(call)));

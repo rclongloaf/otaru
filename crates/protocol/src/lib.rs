@@ -4,24 +4,24 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! render {
-    (context $env:tt plan [decision $predicate:tt $yes:tt $no:tt]) => {
+    (plan [decision $predicate:tt $yes:tt $no:tt]) => {
         $crate::test! {
-            context $env predicate $predicate then [$crate::__dsl_decision]
-            state { context $env yes $yes no $no }
+            predicate $predicate then [$crate::__dsl_decision]
+            state { yes $yes no $no }
         }
     };
-    (context $env:tt plan [raw {$($body:tt)*}]) => {{ $($body)* }};
-    (context $env:tt plan [flat $( ({$($prefix:tt)*} [$($emit:tt)+] $payload:tt) )* {$($tail:tt)*}]) => {{
-        $( $($prefix)* $($emit)+! { context $env payload $payload } )*
+    (plan [raw {$($body:tt)*}]) => {{ $($body)* }};
+    (plan [flat $( ({$($prefix:tt)*} [$($emit:tt)+] $payload:tt) )* {$($tail:tt)*}]) => {{
+        $( $($prefix)* $($emit)+! { payload $payload } )*
         $($tail)*
     }};
-    (context $env:tt plan [template $parameters:tt {$($body:tt)*} [$($arguments:tt)*]]) => {{
+    (plan [template $parameters:tt {$($body:tt)*} [$($arguments:tt)*]]) => {{
         // Interpolate the whole Rust fragment in one expansion. Its emitter
         // calls then expand independently in their original syntax positions.
         macro_rules! __dsl_fill_template {
             $parameters => {{ $($body)* }}
         }
-        __dsl_fill_template! { $env $($arguments)* }
+        __dsl_fill_template! { $($arguments)* }
     }};
 }
 
@@ -36,13 +36,13 @@ macro_rules! query {
 /// Evaluate a prepared predicate and hand the answer to a continuation.
 #[macro_export]
 macro_rules! test {
-    (context $env:tt predicate [prepared $($plan:tt)*] then $next:tt state $state:tt) => {{
+    (predicate [prepared $($plan:tt)*] then $next:tt state $state:tt) => {{
         $crate::test_items! {
-            context $env predicate [prepared $($plan)*] then [$crate::__dsl_predicate]
+            predicate [prepared $($plan)*] then [$crate::__dsl_predicate]
             state { report $next $state }
         }
     }};
-    (context $env:tt predicate $known:tt then $next:tt state $state:tt) => {
+    (predicate $known:tt then $next:tt state $state:tt) => {
         $crate::__dsl_predicate! { @resolve $known then $next state $state }
     };
 }
@@ -50,11 +50,11 @@ macro_rules! test {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! test_items {
-    (context $env:tt predicate [prepared $steps:tt $result:tt] then $next:tt state $state:tt) => {
-        $crate::__dsl_predicate! { @steps context $env steps $steps }
+    (predicate [prepared $steps:tt $result:tt] then $next:tt state $state:tt) => {
+        $crate::__dsl_predicate! { @steps steps $steps }
         $crate::__dsl_predicate! { @resolve $result then $next state $state }
     };
-    (context $env:tt predicate $known:tt then $next:tt state $state:tt) => {
+    (predicate $known:tt then $next:tt state $state:tt) => {
         $crate::__dsl_predicate! { @resolve $known then $next state $state }
     };
 }
@@ -62,17 +62,17 @@ macro_rules! test_items {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __dsl_predicate {
-    (@steps context $env:tt steps [ $(
+    (@steps steps [ $(
         ($([probe [$probe_name:ident] [$($handler:tt)+] $payload:tt])?
          $([or [$combined:ident $first:ident $second:ident]])?
          $([configured [$name:ident $selector:ident] fallback $fallback:tt alternatives $alternatives:tt])?
          $([error [$error_name:ident] $error:tt])?)
     )* ]) => {
         $(
-            $($($handler)+! { context $env payload $payload then [$crate::__dsl_predicate]
+            $($($handler)+! { payload $payload then [$crate::__dsl_predicate]
                 state { store [$probe_name] } })?
             $($first! { then [$crate::__dsl_predicate] state { or [$combined $second] } })?
-            $($crate::__dsl_predicate! { @configure [$] context $env
+            $($crate::__dsl_predicate! { @configure [$]
                 names [$name $selector] fallback $fallback alternatives $alternatives
             }
             $selector! {})?
@@ -115,26 +115,26 @@ macro_rules! __dsl_predicate {
             }
         }
     };
-    (@configure [$d:tt] context $env:tt names [$name:ident $selector:ident]
+    (@configure [$d:tt] names [$name:ident $selector:ident]
      fallback $fallback:tt alternatives [$( ({$($attributes:tt)*} $plan:tt) )*]) => {
-        $crate::__dsl_predicate! { @selector [$d] context $env names [$name $selector] plan $fallback }
+        $crate::__dsl_predicate! { @selector [$d] names [$name $selector] plan $fallback }
         $(
-            $crate::__dsl_predicate! { @selector [$d] context $env names [$name $selector] plan $plan attributes {$($attributes)*} }
+            $crate::__dsl_predicate! { @selector [$d] names [$name $selector] plan $plan attributes {$($attributes)*} }
         )*
     };
-    (@selector [$d:tt] context $env:tt names [$name:ident $selector:ident] plan $plan:tt
+    (@selector [$d:tt] names [$name:ident $selector:ident] plan $plan:tt
      $(attributes {$($attributes:tt)*})?) => {
         $($($attributes)*)?
         #[allow(unused_macros)]
         macro_rules! $selector {
-            () => { $crate::__dsl_predicate! { @save context $env plan $plan name [$name] } }
+            () => { $crate::__dsl_predicate! { @save plan $plan name [$name] } }
         }
     };
-    (@save context $env:tt plan [prepared $steps:tt $result:tt] name $name:tt) => {
-        $crate::__dsl_predicate! { @steps context $env steps $steps }
+    (@save plan [prepared $steps:tt $result:tt] name $name:tt) => {
+        $crate::__dsl_predicate! { @steps steps $steps }
         $crate::__dsl_predicate! { @resolve $result then [$crate::__dsl_predicate] state { store $name } }
     };
-    (@save context $env:tt plan $known:tt name $name:tt) => {
+    (@save plan $known:tt name $name:tt) => {
         $crate::__dsl_predicate! { @resolve $known then [$crate::__dsl_predicate] state { store $name } }
     };
 }
@@ -142,26 +142,26 @@ macro_rules! __dsl_predicate {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __dsl_decision {
-    (result yes state { context $env:tt yes $yes:tt no $no:tt }) => {
-        $crate::render! { context $env plan $yes }
+    (result yes state { yes $yes:tt no $no:tt }) => {
+        $crate::render! { plan $yes }
     };
-    (result no state { context $env:tt yes $yes:tt no $no:tt }) => {
-        $crate::render! { context $env plan $no }
+    (result no state { yes $yes:tt no $no:tt }) => {
+        $crate::render! { plan $no }
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __dsl_embed {
-    (context $env:tt payload { plan $plan:tt }) => {
-        $crate::render! { context $env plan $plan }
+    (payload { plan $plan:tt }) => {
+        $crate::render! { plan $plan }
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __dsl_inline {
-    (context $env:tt payload { selector [$selector:ident] original $original:tt plan $plan:tt }) => {
-        $selector! { $original { $crate::render! { context $env plan $plan } } }
+    (payload { selector [$selector:ident] original $original:tt plan $plan:tt }) => {
+        $selector! { $original { $crate::render! { plan $plan } } }
     };
 }

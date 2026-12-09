@@ -36,7 +36,12 @@ impl Test {
         }
     }
 
-    fn emit(&self, cx: &CompileContext<'_>, name: &Ident) -> TokenStream {
+    fn emit(
+        &self,
+        cx: &CompileContext<'_>,
+        name: &TokenStream,
+        identifier: &impl Fn(Ident) -> TokenStream,
+    ) -> TokenStream {
         match self {
             Self::Probe {
                 handler, payload, ..
@@ -45,10 +50,10 @@ impl Test {
                 alternatives,
                 fallback,
             } => {
-                let selector = cx.fresh_ident("configured_predicate");
-                let fallback = fallback.prepare(cx);
+                let selector = identifier(cx.fresh_ident("configured_predicate"));
+                let fallback = fallback.prepare_with(cx, identifier);
                 let alternatives = alternatives.iter().map(|(attrs, test)| {
-                    let test = test.prepare(cx);
+                    let test = test.prepare_with(cx, identifier);
                     quote!(({#attrs} #test))
                 });
                 quote!(([configured [#name #selector] fallback #fallback alternatives [#(#alternatives)*]]))
@@ -66,7 +71,7 @@ impl Predicate {
         }
     }
 
-    /// The handler takes `context`, `payload`, `then` and `state` and
+    /// The handler takes `payload`, `then` and `state` and
     /// invokes the continuation in the same lexical scope.
     pub fn test(handler: Path, payload: TokenStream) -> Self {
         Self::single(Test::Probe {
@@ -127,6 +132,15 @@ impl Predicate {
     /// Prepare independent expansion steps and a reference to their result.
     /// No step expands the rest of the sequence.
     pub fn prepare(&self, cx: &CompileContext<'_>) -> TokenStream {
+        self.prepare_with(cx, &|name| quote!(#name))
+    }
+
+    /// Prepare a predicate whose generated identifiers are filled by a later expansion.
+    pub fn prepare_with(
+        &self,
+        cx: &CompileContext<'_>,
+        identifier: &impl Fn(Ident) -> TokenStream,
+    ) -> TokenStream {
         match self.known_value() {
             Some(true) => quote!([yes]),
             Some(false) => quote!([no]),
@@ -134,10 +148,10 @@ impl Predicate {
                 let mut steps = TokenStream::new();
                 let mut result = None;
                 for test in &self.tests {
-                    let name = cx.fresh_ident("predicate");
-                    steps.extend(test.emit(cx, &name));
+                    let name = identifier(cx.fresh_ident("predicate"));
+                    steps.extend(test.emit(cx, &name, identifier));
                     result = Some(if let Some(previous) = result {
-                        let combined = cx.fresh_ident("combined_predicate");
+                        let combined = identifier(cx.fresh_ident("combined_predicate"));
                         steps.extend(quote!(([or [#combined #previous #name]])));
                         combined
                     } else {

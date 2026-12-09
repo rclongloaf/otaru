@@ -16,7 +16,7 @@ pub fn routes(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         let engine = Engine::new(parse_quote!(::otaru_protocol));
         let block = engine.parse_block(input.into())?;
         let plan = engine.plan_block(block, Vec::new())?;
-        Ok(engine.render(&plan, Default::default()))
+        Ok(engine.render(&plan))
     })())
     .into()
 }
@@ -27,7 +27,7 @@ Register prefix operations with `register_prefix`, call suffixes with `register_
 ## Write a plugin
 
 - A prefix parser probes raw tokens after its trigger. Return `Ok(None)` to let another parser try. Use `ParseContext` to parse a group as a Rust expression or block with DSL extensions, or take it as raw tokens. The plugin gives its typed `Parsed` value to `Operation<T>` and exposes its Rust fragments and their local bindings separately.
-- An `ExprTransform` sees the AST left by earlier transforms in graph order and can change it before its children are lowered. Use `after_children` to rewrite the lowered expression. When several plugins need to edit a node and then wrap the result, use `decorate`. All edits run in graph order before the wrappers are added.
+- An `ExprTransformPlugin` sees the AST left by earlier transforms in graph order and can change it before its children are lowered. Use `after_children` to rewrite the lowered expression. When several plugins need to edit a node and then wrap the result, use `decorate`. All edits run in graph order before the wrappers are added.
 - Use `CompileContext` to inspect lexical captures and compile child expressions or blocks into `Plan` values. Capture analysis reports bindings, explicit writes and syntax it cannot inspect. The plugin decides which facts prevent its transformation.
 - Keep dialect configuration in `Engine::config_mut` and expansion-local data in `CompileContext::set_state`. Use typed operation annotations for facts other plugins need. A plugin installer supplies the Rust paths for its own support macros.
 - Use `Predicate::test` and `choice_plan` when expansion depends on metadata resolved by a macro at the call site. To evaluate the predicate in a plugin emitter, pass `Predicate::prepare` to the protocol's `test!`. A probe calls its continuation in the same lexical scope so the renderer can combine answers from sibling queries.

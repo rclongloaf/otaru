@@ -27,11 +27,13 @@ pub use bindings::{
 pub use compiler::TransformContext;
 pub use compiler::generated;
 pub use engine::{
-    ArgumentSuffix,
     CompileContext,
     Engine,
-    ExprTransform,
-    Plugin,
+    ExprTransformPlugin,
+    KeywordMetadata,
+    KeywordPosition,
+    PrefixPlugin,
+    SuffixPlugin,
 };
 pub use graph::PluginId;
 pub use operation::{

@@ -1,22 +1,18 @@
+use otaru_example_context_keys::Scale;
 use otaru_example_macros::{
+    Scale,
     contextual,
     view,
 };
 
-otaru_context::declare_context_key!(__scale_lookup as lookup_scale, Scale, "time::Scale");
-
-#[macro_export]
-macro_rules! copy_scale {
-    ($value:ident) => {
-        $value
-    };
-}
-
 mod delays {
-    use super::contextual;
+    use super::{
+        Scale,
+        contextual,
+    };
     use std::time::Duration;
 
-    #[contextual(context(Scaled))]
+    #[contextual(context(Scale))]
     pub fn scaled(delay: Duration) -> Duration {
         view! { delay * #Scale }
     }
@@ -42,4 +38,14 @@ fn main() {
         overridden.as_secs(),
         restored.as_secs()
     );
+}
+
+#[test]
+fn ordinary_rust_reads_a_typed_key() {
+    #[contextual(context(Scale))]
+    fn scaled(value: u32) -> u32 {
+        value * otaru_context::context!(Scale)
+    }
+
+    assert_eq!(scaled(3, 2), 6);
 }

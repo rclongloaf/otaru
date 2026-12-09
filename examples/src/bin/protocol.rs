@@ -9,9 +9,9 @@ mod dialect {
 
 #[macro_export]
 macro_rules! traced_render {
-    (context $env:tt plan $plan:tt) => {{
+    (plan $plan:tt) => {{
         eprintln!("wrapper rendered a block");
-        ::otaru_protocol::render! { context $env plan $plan }
+        ::otaru_protocol::render! { plan $plan }
     }};
 }
 
@@ -20,7 +20,7 @@ mod traced_protocol {
 }
 
 fn main() {
-    let direct = ::otaru_protocol::render! { context [] plan [raw { 2 + 3 }] };
+    let direct = ::otaru_protocol::render! { plan [raw { 2 + 3 }] };
     let facade = via_facade! { 2 + 3 };
     let wrapped = via_wrapper! { 2 + 3 };
 

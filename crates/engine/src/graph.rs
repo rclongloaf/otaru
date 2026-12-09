@@ -23,9 +23,9 @@ use syn::{
 };
 
 use crate::{
-    ArgumentSuffix,
-    ExprTransform,
-    Plugin,
+    ExprTransformPlugin,
+    PrefixPlugin,
+    SuffixPlugin,
 };
 
 /// Registration handle for defining precedence when assembling a dialect.
@@ -42,9 +42,9 @@ pub(crate) trait RegisteredPrefix {
     fn lower(&self, operation: &OperationInfo, cx: &mut CompileContext<'_>) -> Result<Expr>;
 }
 
-impl<P: Plugin> RegisteredPrefix for P {
+impl<P: PrefixPlugin> RegisteredPrefix for P {
     fn block_form(&self) -> bool {
-        Plugin::block_form(self)
+        PrefixPlugin::block_form(self)
     }
 
     fn parse(
@@ -52,14 +52,14 @@ impl<P: Plugin> RegisteredPrefix for P {
         input: ParseStream<'_>,
         cx: &ParseContext<'_>,
     ) -> Result<Option<OperationInfo>> {
-        Ok(Plugin::parse(self, input, cx)?.map(crate::Operation::erase))
+        Ok(PrefixPlugin::parse(self, input, cx)?.map(crate::Operation::erase))
     }
 
     fn lower(&self, operation: &OperationInfo, cx: &mut CompileContext<'_>) -> Result<Expr> {
         let data = operation
             .data::<P::Parsed>()
             .expect("a registration owns its parsed data");
-        Plugin::lower(self, data.clone(), cx)
+        PrefixPlugin::lower(self, data.clone(), cx)
     }
 }
 
@@ -71,13 +71,13 @@ pub(crate) enum Extension {
     },
     Suffix {
         keyword: &'static str,
-        plugin: Box<dyn ArgumentSuffix>,
+        plugin: Box<dyn SuffixPlugin>,
     },
-    Transform(Box<dyn ExprTransform>),
+    Transform(Box<dyn ExprTransformPlugin>),
 }
 
 impl Extension {
-    pub fn prefix(keyword: &'static str, plugin: impl Plugin + 'static) -> Self {
+    pub fn prefix(keyword: &'static str, plugin: impl PrefixPlugin + 'static) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         Self::Prefix {
             owner: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -246,7 +246,7 @@ impl PluginGraph {
         &mut self,
         id: PluginId,
         keyword: &'static str,
-        plugin: impl Plugin + 'static,
+        plugin: impl PrefixPlugin + 'static,
     ) -> Result<()> {
         if !matches!(self.get(id)?, Extension::Prefix { .. }) {
             return Err(Error::new(

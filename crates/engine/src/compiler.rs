@@ -61,7 +61,7 @@ use crate::template::{
 };
 
 /// A prefix syntax extension with a typed parse result.
-pub trait Plugin {
+pub trait PrefixPlugin {
     type Parsed: Clone + 'static;
     fn keyword(&self) -> &'static str;
     fn block_form(&self) -> bool {
@@ -77,13 +77,13 @@ pub trait Plugin {
 
 /// An argument suffix attached to a Rust or contextual call.
 /// The resulting expression is appended in source order.
-pub trait ArgumentSuffix {
+pub trait SuffixPlugin {
     fn keyword(&self) -> &'static str;
     fn parse(&self, input: ParseStream<'_>, cx: &ParseContext<'_>) -> Result<Option<Expr>>;
 }
 
 /// A transform over Rust expressions. Matching transforms run in graph order.
-pub trait ExprTransform {
+pub trait ExprTransformPlugin {
     fn name(&self) -> &'static str;
     fn accepts(&self, expr: &Expr, cx: &CompileContext<'_>) -> bool;
     fn transform(&self, expr: &mut Expr, cx: &mut TransformContext<'_, '_>) -> Result<()>;
@@ -138,8 +138,8 @@ impl TransformContext<'_, '_> {
     }
 }
 
-/// Shared lexical analysis and code generation for plugins. Emission produces
-/// plans usable even when another crate supplies the environment later.
+/// Shared lexical analysis and code generation for plugins. Plans expand
+/// their emitters in the caller's lexical scope.
 pub struct CompileContext<'a> {
     engine: &'a Engine,
     names: bindings::LexicalBindings,
@@ -356,7 +356,7 @@ impl<'a> CompileContext<'a> {
         self.emit(&parse_quote!(#protocol::__dsl_embed), quote!(plan #plan))
     }
 
-    /// The handler receives `context [..] payload {..}`. Its body may hand a
+    /// The handler receives `payload {..}`. Its body may hand a
     /// child plan back to the shared renderer without naming any child plugin.
     pub fn emit(&mut self, handler: &Path, payload: TokenStream) -> Result<Expr> {
         let marker = self.emissions.push(handler.clone(), payload).tokens();

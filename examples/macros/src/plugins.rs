@@ -1,11 +1,11 @@
 use otaru::prelude::{
-    ArgumentSuffix,
     CompileContext,
-    ExprTransform,
+    ExprTransformPlugin,
     Fragment,
     Operation,
     ParseContext,
-    Plugin,
+    PrefixPlugin,
+    SuffixPlugin,
     TransformContext,
 };
 use syn::{
@@ -21,7 +21,7 @@ use syn::{
 pub(crate) struct Seconds;
 struct DurationLiteral;
 
-impl Plugin for Seconds {
+impl PrefixPlugin for Seconds {
     type Parsed = LitInt;
 
     fn keyword(&self) -> &'static str {
@@ -52,7 +52,7 @@ struct BlocksSeen(usize);
 
 pub(crate) struct Twice;
 
-impl Plugin for Twice {
+impl PrefixPlugin for Twice {
     type Parsed = Block;
 
     fn keyword(&self) -> &'static str {
@@ -115,7 +115,7 @@ fn report_captures(body: &Block, cx: &mut CompileContext<'_>) -> Result<()> {
 
 pub(crate) struct By;
 
-impl ArgumentSuffix for By {
+impl SuffixPlugin for By {
     fn keyword(&self) -> &'static str {
         "by"
     }
@@ -128,7 +128,7 @@ impl ArgumentSuffix for By {
 
 pub(crate) struct TraceIf(pub(crate) &'static str);
 
-impl ExprTransform for TraceIf {
+impl ExprTransformPlugin for TraceIf {
     fn name(&self) -> &'static str {
         self.0
     }

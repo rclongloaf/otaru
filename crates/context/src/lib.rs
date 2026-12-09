@@ -1,56 +1,107 @@
 //! Typed context overrides and the macros that declare, read, and pass context keys.
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "compiler")]
-pub mod compiler;
+mod binding;
+
+#[doc(hidden)]
+pub use binding::{
+    BindingLayout,
+    ContextReference,
+};
+pub use binding::{
+    ContextBinding,
+    Mutable,
+    Owned,
+    Shared,
+};
+
+/// A nominal context key and the binding that supplies its value.
+pub trait ContextKey: 'static {
+    type Binding: ContextBinding;
+}
+
+/// The value that a context key supplies for a borrow.
+pub type ContextValue<'ctx, K> = <<K as ContextKey>::Binding as ContextBinding>::Value<'ctx>;
+
+#[doc(hidden)]
+pub type ContextTarget<K> = <<K as ContextKey>::Binding as ContextReference>::Target;
+
+#[doc(hidden)]
+pub trait ContextSchemaKey<const ID: u64> {
+    type Key: ContextKey;
+}
+
+impl<K: ContextKey, const ID: u64> ContextSchemaKey<ID> for K {
+    type Key = K;
+}
+
+/// A key that can be retained by a plugin and restored in a later execution.
+pub trait ContextSnapshot: ContextKey {
+    type Saved: 'static;
+
+    fn save(value: &ContextValue<'_, Self>) -> Self::Saved;
+    fn restore(saved: &Self::Saved) -> ContextValue<'_, Self>;
+}
+
+#[doc(hidden)]
+pub fn __otaru_save<K: ContextSnapshot>(
+    _: ::core::marker::PhantomData<fn() -> K>,
+    value: &ContextValue<'_, K>,
+) -> K::Saved {
+    K::save(value)
+}
+
+#[doc(hidden)]
+pub fn __otaru_restore<K: ContextSnapshot>(
+    _: ::core::marker::PhantomData<fn() -> K>,
+    saved: &K::Saved,
+) -> ContextValue<'_, K> {
+    K::restore(saved)
+}
+
 #[cfg(feature = "support")]
 mod support;
 #[cfg(feature = "support")]
+pub use otaru_context_macros::context as context_attr;
+#[cfg(feature = "support")]
 #[doc(hidden)]
-pub use otaru_protocol as __protocol;
+pub use otaru_context_macros::{
+    __otaru_capture_records,
+    __otaru_contains_key,
+    __otaru_context_for_facade,
+    __otaru_define_context_set,
+    __otaru_expand_context_scope,
+    __otaru_install_context,
+    __otaru_merge_records,
+    __otaru_read_by_id,
+    __otaru_resume_context,
+};
 
-#[cfg(feature = "compiler")]
-pub mod frontend;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "key-macros")]
+mod identity;
+#[cfg(feature = "key-macros")]
 #[doc(hidden)]
-pub use otaru_engine as __compiler;
+pub use identity::WireId;
+#[cfg(feature = "key-macros")]
+mod typed_keys;
+#[cfg(feature = "key-macros")]
+#[doc(hidden)]
+pub use typed_keys::expand_context_key;
 
-/// Export the two macros for a dialect from a factory returning a configured
-/// `Engine`.
-///
-/// Use `declare_macros!(engine, attribute_name = widget, block_name = view)`
-/// for custom names. The engine also recognizes `#[widget]` on callback
-/// parameters and `view! { ... }` as an inline block.
+/// Export schema companion macros for Rust marker types.
+
+#[cfg(feature = "key-macros")]
 #[macro_export]
-macro_rules! declare_macros {
-    ($factory:path, attribute_name = $attribute_name:ident, block_name = $block_name:ident $(,)?) => {
-        #[proc_macro_attribute]
-        pub fn $attribute_name(
-            attributes: ::proc_macro::TokenStream,
-            item: ::proc_macro::TokenStream,
-        ) -> ::proc_macro::TokenStream {
-            $crate::__compiler::finish(($factory)().and_then(|engine| {
-                $crate::frontend::expand_function(
-                    &engine,
-                    ::core::stringify!($attribute_name),
-                    ::core::stringify!($block_name),
-                    attributes.into(),
-                    item.into(),
-                )
-            }))
-            .into()
-        }
-
-        #[proc_macro]
-        pub fn $block_name(input: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream {
-            $crate::__compiler::finish(($factory)().and_then(|engine| {
-                $crate::frontend::expand_block(
-                    &engine,
-                    ::core::stringify!($block_name),
-                    input.into(),
-                )
-            }))
-            .into()
-        }
+macro_rules! declare_key_macros {
+    ($($name:ident = $key:ty),+ $(,)?) => {
+        $(
+            #[allow(non_snake_case)]
+            #[proc_macro]
+            pub fn $name(input: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream {
+                $crate::expand_context_key::<$key>(input.into())
+                    .unwrap_or_else(|error| error.into_compile_error())
+                    .into()
+            }
+        )+
     };
 }

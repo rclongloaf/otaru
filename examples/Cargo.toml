@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["macros"]
+members = ["context-keys", "macros"]
 
 [package]
 name = "otaru-examples"
@@ -10,8 +10,11 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+otaru-example-context-keys = { path = "context-keys" }
 otaru-example-macros = { path = "macros" }
-otaru-context = { path = "../crates/context", features = ["support"] }
+otaru-context = { path = "../crates/context" }
+otaru-context-dsl = { path = "../crates/context-dsl", features = ["support"] }
+otaru-context-macros = { path = "../crates/context-macros" }
 otaru-protocol = { path = "../crates/protocol" }
 route-handlers = { path = "../crates/engine/tests/fixtures/routes/handlers" }
 route-macros = { path = "../crates/engine/tests/fixtures/routes/macros" }

@@ -5,7 +5,7 @@ mod plugins;
 use otaru::prelude::{
     Engine,
     closure,
-    context,
+    context_dsl,
     finish,
 };
 use plugins::{
@@ -45,7 +45,7 @@ fn expand(input: TokenStream, engine: Result<Engine>) -> TokenStream {
         let engine = engine?;
         let block = engine.parse_block(input.into())?;
         let plan = engine.plan_block(block, Vec::new())?;
-        Ok(engine.render(&plan, Default::default()))
+        Ok(engine.render(&plan))
     })())
     .into()
 }
@@ -72,30 +72,64 @@ pub fn via_wrapper(input: TokenStream) -> TokenStream {
     expand(input, Ok(engine))
 }
 
-fn context_engine() -> Result<Engine> {
-    use context::compiler::{
-        ContextKey,
-        contexts,
-    };
-
+fn typed_engine() -> Result<Engine> {
     let mut engine = engine()?;
-    context::compiler::install(&mut engine, parse_quote!(::otaru_context))?;
-    let registry = contexts(&mut engine);
-    registry.register_key(ContextKey {
-        name: parse_quote!(Scale),
-        id: parse_quote!("time::Scale"),
-        ty: parse_quote!(u32),
-        lookup: parse_quote!(crate::lookup_scale),
-        pass: parse_quote!(crate::copy_scale),
-        save: parse_quote!(crate::copy_scale),
-        restore: parse_quote!(crate::copy_scale),
-    })?;
-    registry.register_schema("Scaled", &["Scale"])?;
+    context_dsl::compiler::install(&mut engine, parse_quote!(::otaru_context_dsl))?;
     Ok(engine)
 }
 
-context::declare_macros!(
-    context_engine,
+context_dsl::declare_macros!(
+    typed_engine,
     attribute_name = contextual,
-    block_name = view
+    block_name = view,
+    schema_resolver = __contextual_schema,
+    macro_crate = ::otaru_example_macros,
 );
+
+#[proc_macro]
+pub fn inherited_view(input: TokenStream) -> TokenStream {
+    finish((|| {
+        let engine = typed_engine()?;
+        let block = engine.parse_block(input.into())?;
+        let plan = engine.plan_block(block, Vec::new())?;
+        let protocol = engine.protocol();
+        Ok(parse_quote!(#protocol::render! { plan #plan }))
+    })())
+    .into()
+}
+
+context_dsl::declare_macros!(
+    typed_engine,
+    attribute_name = typed,
+    block_name = typed_view,
+    schema_resolver = __typed_schema,
+    macro_crate = ::otaru_example_macros,
+);
+
+context_dsl::declare_macros!(
+    typed_engine,
+    attribute_name = localized,
+    block_name = localized_view,
+    schema_resolver = __localized_schema,
+    macro_crate = ::otaru_example_macros,
+);
+
+otaru_context::declare_key_macros!(
+    Scale = otaru_example_context_keys::Scale,
+    Locale = otaru_example_context_keys::Locale,
+    Offset = otaru_example_context_keys::Offset,
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_metadata_uses_the_installed_plugins() {
+        let engine = typed_engine().unwrap();
+        let metadata = context_dsl::compiler::dialect_metadata(&engine).unwrap();
+        assert_eq!(metadata.version, 1);
+        assert!(metadata.keywords.iter().any(|entry| entry.keyword == "by"
+            && entry.position == otaru::prelude::KeywordPosition::ArgumentSuffix));
+    }
+}

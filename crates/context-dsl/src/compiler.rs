@@ -3,16 +3,14 @@ use otaru_engine::{
     Engine,
     Fragment,
     Operation,
-    OperationInfo,
     ParseContext,
-    Plugin,
     Predicate,
-    generated,
+    PrefixPlugin,
     pattern_names,
 };
 use proc_macro2::TokenStream;
 use quote::quote;
-use std::collections::HashSet;
+use std::any::TypeId;
 use syn::ext::IdentExt;
 use syn::{
     Attribute,
@@ -21,6 +19,7 @@ use syn::{
     Expr,
     ExprClosure,
     Ident,
+    Path,
     PathArguments,
     Result,
     Token,
@@ -33,88 +32,110 @@ use syn::{
 
 mod callbacks;
 mod effects;
-mod registry;
+pub(crate) mod syntax;
 
 use callbacks::callback_for;
 pub(crate) use callbacks::{
     Callback,
     Callbacks,
 };
-pub(crate) use registry::registry;
-pub use registry::{
-    ContextKey,
-    ContextRegistry,
-    contexts,
+pub use syntax::{
+    ContextKeyRef,
+    DialectMetadata,
+    add_block_macro_facade,
+    dialect_metadata,
 };
+
+#[derive(Clone)]
+pub(crate) struct SchemaKey {
+    pub(crate) term: Path,
+    pub(crate) id: syn::LitInt,
+    pub(crate) ty: syn::Type,
+}
+
+impl SchemaKey {
+    pub(crate) fn marker(&self, support: TokenStream, term: TokenStream) -> TokenStream {
+        let id = &self.id;
+        quote!(<#term as #support::ContextSchemaKey<#id>>::Key)
+    }
+}
 
 /// Context queries used by compiler plugins that opt into the extension.
 pub trait ContextCompile {
-    fn context_key(&self, name: &Ident) -> Result<ContextKey>;
-    fn context_captures(&self, block: &Block) -> Result<Vec<(ContextKey, Predicate)>>;
-    fn context_use(&self, expr: &Expr, key: &ContextKey) -> Predicate;
+    fn context_use(&self, expr: &Expr, key: &ContextKeyRef) -> Predicate;
     fn context_use_in(
         &self,
         expr: &Expr,
-        key: &ContextKey,
+        key: &ContextKeyRef,
         bound: &[Ident],
         attrs: &[Attribute],
     ) -> Predicate;
 }
 
 pub(super) enum ContextUse {
-    None,
-    Read(Ident),
-    Uses(&'static [&'static str]),
+    Read(Path),
     Call,
     Overlay,
-    Rebind(syn::LitStr),
 }
 
-fn operation_use(operation: &OperationInfo) -> &ContextUse {
-    operation.annotation().unwrap_or(&ContextUse::None)
+/// Context dependencies of a plugin operation. Attach one instance with
+/// [`Operation::annotate`] when returning the parsed operation.
+#[derive(Default)]
+pub struct ContextEffects {
+    reads: Vec<TypeId>,
+    rebindings: Vec<(usize, TypeId)>,
 }
 
-/// Declare which current context bindings an operation needs.
-pub fn uses_keys<T: 'static>(
-    operation: Operation<T>,
-    ids: &'static [&'static str],
-) -> Operation<T> {
-    operation.annotate(ContextUse::Uses(ids))
-}
+impl ContextEffects {
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-/// Expose a new lexical binding for this context key inside an operation.
-pub fn rebinds_key<T: 'static>(operation: Operation<T>, id: syn::LitStr) -> Operation<T> {
-    operation.annotate(ContextUse::Rebind(id))
+    /// The operation itself reads the enclosing binding of `K`.
+    pub fn reads<K: otaru_context::ContextKey>(mut self) -> Self {
+        self.reads.push(TypeId::of::<K>());
+        self
+    }
+
+    /// The operation supplies a new binding of `K` for one fragment.
+    ///
+    /// The index is zero-based in the order passed to
+    /// [`Operation::with_fragments`]. Sibling fragments use the enclosing binding.
+    pub fn rebinds_in<K: otaru_context::ContextKey>(mut self, fragment: usize) -> Self {
+        self.rebindings.push((fragment, TypeId::of::<K>()));
+        self
+    }
+
+    /// Like [`Self::rebinds_in`], for a key chosen when the plugin is installed.
+    pub fn rebinds_key_in(mut self, fragment: usize, key: &ContextKeyRef) -> Self {
+        self.rebindings.push((fragment, key.type_id()));
+        self
+    }
 }
 
 #[derive(Clone)]
 struct Overlay {
-    bindings: Vec<(Ident, Expr)>,
+    bindings: Vec<(Path, Expr)>,
     body: Block,
 }
 
-/// Prepare snapshot requests for the contexts a block reads, excluding the
-/// bindings supplied by the operation itself.
-pub fn capture_plan(
-    cx: &CompileContext<'_>,
-    block: &Block,
-    excluded: &[&str],
-) -> Result<TokenStream> {
-    let reads = cx.context_captures(block)?;
-    let captures = reads
-        .iter()
-        .filter(|(key, _)| !excluded.contains(&key.id.value().as_str()))
-        .map(|(key, predicate)| {
-            let lookup = &key.lookup;
-            let predicate = predicate.prepare(cx);
-            quote!(([#lookup] #predicate))
-        });
-    Ok(quote!([#(#captures)*]))
+pub(crate) fn prepare_bindings(
+    bindings: impl IntoIterator<Item = (Path, Ident, TokenStream)>,
+) -> TokenStream {
+    let prepared = bindings
+        .into_iter()
+        .map(|(path, local, value)| quote!(([#path] [#local] #value)));
+    quote!([#(#prepared)*])
+}
+
+/// Prepare a predicate to evaluate for each active context binding.
+pub fn capture_plan(cx: &CompileContext<'_>, block: &Block, excluded: &[TypeId]) -> TokenStream {
+    effects::capture_plan(cx, block, excluded)
 }
 
 /// Return the support path registered for the context and call syntax.
 pub fn support_path(engine: &Engine) -> Result<&syn::Path> {
-    registry(engine)?.support.as_ref().ok_or_else(|| {
+    syntax::syntax(engine)?.support.as_ref().ok_or_else(|| {
         Error::new(
             proc_macro2::Span::call_site(),
             "context support is not installed",
@@ -124,11 +145,7 @@ pub fn support_path(engine: &Engine) -> Result<&syn::Path> {
 
 /// Install the context and composable call syntax.
 pub fn install(engine: &mut Engine, support: syn::Path) -> Result<()> {
-    let registry = contexts(engine);
-    registry.support = Some(support);
-    if registry.schema(&parse_quote!(Default)).is_err() {
-        registry.register_schema("Default", &[])?;
-    }
+    engine.config_mut::<syntax::ContextSyntax>().support = Some(support);
     engine.register_transform(callbacks::LocalCallbacks);
     engine.register_prefix(WithContext)?;
     engine.register_prefix(ContextRead)?;
@@ -138,8 +155,8 @@ pub fn install(engine: &mut Engine, support: syn::Path) -> Result<()> {
 
 struct ContextRead;
 
-impl Plugin for ContextRead {
-    type Parsed = Ident;
+impl PrefixPlugin for ContextRead {
+    type Parsed = Path;
     fn keyword(&self) -> &'static str {
         "#"
     }
@@ -149,29 +166,35 @@ impl Plugin for ContextRead {
         input: ParseStream,
         _: &ParseContext<'_>,
     ) -> Result<Option<Operation<Self::Parsed>>> {
-        if !input.peek(Ident) {
+        if !(input.peek(Ident)
+            || input.peek(Token![::])
+            || input.peek(Token![crate])
+            || input.peek(Token![self])
+            || input.peek(Token![super]))
+        {
             return Ok(None);
         }
-        let name: Ident = input.parse()?;
+        let path = input.call(Path::parse_mod_style)?;
         Ok(Some(
-            Operation::new(name.clone()).annotate(ContextUse::Read(name)),
+            Operation::new(path.clone()).annotate(ContextUse::Read(path)),
         ))
     }
 
-    fn lower(&self, name: Ident, cx: &mut CompileContext) -> Result<Expr> {
-        let key = cx.context_key(&name)?;
-        let lookup = key.lookup;
+    fn lower(&self, path: Path, cx: &mut CompileContext) -> Result<Expr> {
         let facade = support_path(cx.engine())?;
-        cx.emit(
-            &parse_quote!(#facade::__otaru_read),
-            quote!(lookup [#lookup]),
-        )
+        let value = cx.emit(
+            &parse_quote!(#facade::__otaru_read_path),
+            quote!(path [#path]),
+        )?;
+        // A brace-delimited emitter at the start of an expression must stay
+        // in expression position, for example in `#Scale + 1`.
+        Ok(parse_quote!((#value)))
     }
 }
 
 struct ContextCall;
 
-impl Plugin for ContextCall {
+impl PrefixPlugin for ContextCall {
     type Parsed = syn::ExprCall;
 
     fn keyword(&self) -> &'static str {
@@ -226,9 +249,13 @@ impl Plugin for ContextCall {
             .collect::<Result<Vec<_>>>()?;
         let facade = support_path(cx.engine())?;
         let protocol = cx.engine().protocol();
-        cx.emit(&parse_quote!(#facade::__otaru_invoke), quote!(
-            target [#target] function [#path] render [#protocol::render] facade [#facade] args [#(#args)*]
-        ))
+        cx.emit(
+            &parse_quote!(#facade::__otaru_invoke),
+            quote!(
+                target [#target] function [#path] render [#protocol::render] facade [#facade]
+                args [#(#args)*]
+            ),
+        )
     }
 }
 
@@ -251,7 +278,7 @@ fn closure_plan(cx: &mut CompileContext<'_>, closure: ExprClosure) -> Result<Tok
 }
 
 struct WithContext;
-impl Plugin for WithContext {
+impl PrefixPlugin for WithContext {
     type Parsed = Overlay;
 
     fn keyword(&self) -> &'static str {
@@ -274,7 +301,7 @@ impl Plugin for WithContext {
         let bindings = (|values: ParseStream| {
             let mut bindings = Vec::new();
             while !values.is_empty() {
-                let key = values.parse::<Ident>()?;
+                let key = values.call(Path::parse_mod_style)?;
                 values.parse::<Token![:]>()?;
                 bindings.push((key, values.parse::<Expr>()?));
                 if !values.is_empty() {
@@ -298,28 +325,19 @@ impl Plugin for WithContext {
     }
 
     fn lower(&self, operation: Overlay, cx: &mut CompileContext) -> Result<Expr> {
-        let mut bind = Vec::new();
-        let mut replace = Vec::new();
-        let mut seen = HashSet::new();
-        for (name, expr) in operation.bindings {
-            if !seen.insert(name.to_string()) {
-                return Err(Error::new(name.span(), "duplicate context override"));
-            }
-            let key = cx.context_key(&name)?;
+        let mut planned = Vec::new();
+        let facade = support_path(cx.engine())?.clone();
+        for (path, expr) in operation.bindings {
             let value = cx.expression_plan(expr)?;
-            let local = generated(&format!("override_{name}"));
-            let ty = &key.ty;
-            let entry = key.binding(&local);
-            let lookup = &key.lookup;
-            bind.push(quote!((#local [#ty] #value)));
-            replace.push(quote!(([#lookup] #entry)));
+            let local = cx.fresh_ident("context_override");
+            planned.push((path, local, quote!(#value)));
         }
+        let bindings = prepare_bindings(planned);
         let body = cx.block_plan(operation.body)?;
-        let facade = support_path(cx.engine())?;
         cx.emit(
-            &parse_quote!(#facade::__otaru_overlay),
+            &parse_quote!(#facade::__otaru_overlay_paths),
             quote!(
-                bind [#(#bind)*] replace [#(#replace)*] body #body
+                bindings #bindings body #body
             ),
         )
     }

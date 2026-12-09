@@ -1,4 +1,13 @@
-use std::collections::HashSet;
+use std::{
+    any::TypeId,
+    collections::HashSet,
+};
+
+use otaru_context::WireId;
+use proc_macro2::{
+    Span,
+    TokenStream,
+};
 
 use quote::quote;
 use syn::{
@@ -25,17 +34,18 @@ use syn::{
 
 use super::{
     ContextCompile,
-    ContextKey,
+    ContextEffects,
+    ContextKeyRef,
     ContextUse,
     Overlay,
     callback_for,
     callbacks::unshadowed,
-    operation_use,
 };
 use otaru_engine::{
     CompileContext,
     FragmentSyntax,
     LexicalBindings,
+    OperationInfo,
     Predicate,
     binding_name,
     configuration_attributes,
@@ -46,7 +56,7 @@ use otaru_engine::{
 impl ContextCompile for CompileContext<'_> {
     /// Analyze uses of the currently visible binding. Companion macro queries
     /// stay deferred until the compiler resolves the invocation path.
-    fn context_use(&self, expr: &Expr, key: &ContextKey) -> Predicate {
+    fn context_use(&self, expr: &Expr, key: &ContextKeyRef) -> Predicate {
         self.context_use_in(expr, key, &[], &[])
     }
 
@@ -55,43 +65,70 @@ impl ContextCompile for CompileContext<'_> {
     fn context_use_in(
         &self,
         expr: &Expr,
-        key: &ContextKey,
+        key: &ContextKeyRef,
         bound: &[Ident],
         attributes: &[Attribute],
     ) -> Predicate {
-        analyze(self, expr, key, bound, attributes)
+        let id = WireId::from_type_id(key.type_id());
+        let literal = id.literal(Span::call_site());
+        analyze(
+            self,
+            expr,
+            Some(id),
+            quote!(#literal),
+            &[],
+            bound,
+            attributes,
+        )
     }
+}
 
-    fn context_key(&self, name: &Ident) -> syn::Result<ContextKey> {
-        super::registry(self.engine())?.key(name)
+pub(super) fn capture_plan(
+    cx: &CompileContext<'_>,
+    block: &Block,
+    excluded: &[TypeId],
+) -> TokenStream {
+    let expr = Expr::Block(syn::ExprBlock {
+        attrs: Vec::new(),
+        label: None,
+        block: block.clone(),
+    });
+    let excluded: Vec<_> = excluded.iter().copied().map(WireId::from_type_id).collect();
+    let test = analyze(
+        cx,
+        &expr,
+        None,
+        quote!([@ context_wire]),
+        &excluded,
+        &[],
+        &[],
+    );
+    if test.known_value() == Some(false) {
+        return quote!([]);
     }
+    let test = test.prepare_with(cx, &mark_predicate);
+    let excluded = excluded.iter().map(|id| id.literal(Span::call_site()));
+    quote!([#test [#(#excluded)*]])
+}
 
-    fn context_captures(&self, block: &Block) -> syn::Result<Vec<(ContextKey, Predicate)>> {
-        let block = Expr::Block(syn::ExprBlock {
-            attrs: Vec::new(),
-            label: None,
-            block: block.clone(),
-        });
-        Ok(super::registry(self.engine())?
-            .keys()
-            .filter_map(|key| {
-                let predicate = analyze(self, &block, key, &[], &[]);
-                (predicate.known_value() != Some(false)).then(|| (key.clone(), predicate))
-            })
-            .collect())
-    }
+fn mark_predicate(name: Ident) -> TokenStream {
+    quote!([@ predicate #name])
 }
 
 fn analyze(
     compiler: &CompileContext<'_>,
     expr: &Expr,
-    key: &ContextKey,
+    id: Option<WireId>,
+    wire: TokenStream,
+    excluded: &[WireId],
     bound: &[Ident],
     attributes: &[Attribute],
 ) -> Predicate {
     let mut visitor = Uses {
         compiler,
-        key,
+        id,
+        wire,
+        excluded,
         uses: Predicate::default(),
         names: {
             let mut scope = LexicalBindings::default();
@@ -107,7 +144,9 @@ fn analyze(
 
 struct Uses<'a, 'engine> {
     compiler: &'a CompileContext<'engine>,
-    key: &'a ContextKey,
+    id: Option<WireId>,
+    wire: TokenStream,
+    excluded: &'a [WireId],
     uses: Predicate,
     names: LexicalBindings,
     imports: Vec<Imports>,
@@ -174,6 +213,14 @@ impl Imports {
 }
 
 impl Uses<'_, '_> {
+    fn prepare(&self, predicate: &Predicate) -> TokenStream {
+        if self.id.is_some() {
+            predicate.prepare(self.compiler)
+        } else {
+            predicate.prepare_with(self.compiler, &mark_predicate)
+        }
+    }
+
     fn condition(&mut self, expression: &Expr) {
         match expression {
             Expr::Let(value) => {
@@ -244,22 +291,19 @@ impl Uses<'_, '_> {
                 self.visit_expr(argument);
             }
         }
-        let lookup = &self.key.lookup;
+        let wire = &self.wire;
         let no_closure_effects = closures
             .iter()
             .all(|effect| effect.known_value() == Some(false));
         let closures = if no_closure_effects {
             Vec::new()
         } else {
-            closures
-                .iter()
-                .map(|effect| effect.prepare(self.compiler))
-                .collect()
+            closures.iter().map(|effect| self.prepare(effect)).collect()
         };
         let make_probe = |target: &Path| {
-            let payload = quote!(target [#target] lookup [#lookup] closures [#(#closures)*]);
+            let payload = quote!(target [#target] wire #wire closures [#(#closures)*]);
             if no_closure_effects {
-                let identity = quote!(#probe #target #lookup).to_string();
+                let identity = quote!(#probe #target #wire).to_string();
                 Predicate::test_once(probe.clone(), payload, identity)
             } else {
                 Predicate::test(probe.clone(), payload)
@@ -267,6 +311,82 @@ impl Uses<'_, '_> {
         };
         let resolved = self.resolve_target(&target, &mut HashSet::new(), &make_probe);
         self.uses.or(resolved);
+    }
+
+    fn key_matches_path(&self, path: &Path) -> Predicate {
+        let engine = self.compiler.engine();
+        let result = (|| {
+            let support = super::support_path(engine)?;
+            let wire = &self.wire;
+            let probe: Path = parse_quote!(#support::__otaru_key_probe);
+            Ok(self.resolve_target(path, &mut HashSet::new(), &|target| {
+                let payload = quote!(target [#target] wire #wire);
+                Predicate::test_once(
+                    probe.clone(),
+                    payload,
+                    quote!(#probe #target #wire).to_string(),
+                )
+            }))
+        })();
+        result.unwrap_or_else(|error: syn::Error| Predicate::error(error.into_compile_error()))
+    }
+
+    fn matches_ids(&self, ids: impl IntoIterator<Item = WireId>) -> Predicate {
+        if let Some(id) = self.id {
+            return Predicate::known(ids.into_iter().any(|other| other == id));
+        }
+        let mut allowed = ids
+            .into_iter()
+            .filter(|id| !self.excluded.contains(id))
+            .map(|id| id.literal(Span::call_site()))
+            .peekable();
+        if allowed.peek().is_none() {
+            return Predicate::known(false);
+        }
+        let support = match super::support_path(self.compiler.engine()) {
+            Ok(support) => support,
+            Err(error) => return Predicate::error(error.into_compile_error()),
+        };
+        let wire = &self.wire;
+        Predicate::test(
+            parse_quote!(#support::__otaru_wire_probe),
+            quote!(key #wire keys [#(#allowed)*]),
+        )
+    }
+
+    fn unless_shadowed(&mut self, shadows: Predicate, visit: impl FnOnce(&mut Self)) {
+        match shadows.known_value() {
+            Some(false) => visit(self),
+            Some(true) => {}
+            None => {
+                let usage = self.subexpression(visit);
+                if usage.known_value() == Some(false) {
+                    return;
+                }
+                let support = match super::support_path(self.compiler.engine()) {
+                    Ok(support) => support,
+                    Err(error) => {
+                        self.uses.or(Predicate::error(error.into_compile_error()));
+                        return;
+                    }
+                };
+                let shadows = self.prepare(&shadows);
+                let usage = self.prepare(&usage);
+                self.uses.or(Predicate::test(
+                    parse_quote!(#support::__otaru_unshadowed_key_use),
+                    quote!(shadows #shadows usage #usage),
+                ));
+            }
+        }
+    }
+
+    fn record_overlay(&mut self, overlay: &Overlay) {
+        let mut shadows = Predicate::known(false);
+        for (path, value) in &overlay.bindings {
+            self.visit_expr(value);
+            shadows.or(self.key_matches_path(path));
+        }
+        self.unless_shadowed(shadows, |this| this.visit_block(&overlay.body));
     }
 
     fn resolve_target(
@@ -383,13 +503,34 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
         if let Expr::Path(path) = call.func.as_ref()
             && let Some(name) = path.path.get_ident()
             && let Some((callback, enabled)) = callback_for(self.compiler, name)
-            && callback
-                .schema
-                .iter()
-                .any(|key| key.id.value() == self.key.id.value())
         {
+            let matches = self.matches_ids(
+                callback
+                    .schema
+                    .iter()
+                    .map(|key| WireId(key.id.base10_parse().expect("resolved wire ID"))),
+            );
+            let effect = if enabled.known_value() == Some(true) {
+                matches
+            } else if let Some(matches) = matches.known_value() {
+                if matches {
+                    enabled
+                } else {
+                    Predicate::known(false)
+                }
+            } else {
+                // Both the callback binding and the marker must match.
+                let Some(support) = super::support_path(self.compiler.engine()).ok() else {
+                    return;
+                };
+                Predicate::test(parse_quote!(#support::__otaru_callback_key_use), {
+                    let enabled = self.prepare(&enabled);
+                    let matches = self.prepare(&matches);
+                    quote!(enabled #enabled usage #matches)
+                })
+            };
             self.uses
-                .or(unshadowed(enabled, self.names.shadowing(name, 0)));
+                .or(unshadowed(effect, self.names.shadowing(name, 0)));
         }
         visit::visit_expr_call(self, call);
     }
@@ -446,12 +587,9 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
         let Some(operation) = self.compiler.parsed_operation(mac) else {
             return;
         };
-        match operation_use(&operation) {
-            ContextUse::Read(name) if *name == self.key.name => self.uses = Predicate::known(true),
-            ContextUse::Uses(ids) if ids.iter().any(|id| *id == self.key.id.value()) => {
-                self.uses = Predicate::known(true)
-            }
-            ContextUse::Call => {
+        match operation.annotation::<ContextUse>() {
+            Some(ContextUse::Read(path)) => self.uses.or(self.key_matches_path(path)),
+            Some(ContextUse::Call) => {
                 if let Some(call) = operation.data::<ExprCall>() {
                     match super::support_path(self.compiler.engine()) {
                         Ok(support) => {
@@ -461,38 +599,47 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
                     }
                 }
             }
-            ContextUse::Overlay => {
+            Some(ContextUse::Overlay) => {
                 let overlay = operation.data::<Overlay>().expect("typed overlay metadata");
-                for (_, value) in &overlay.bindings {
-                    self.visit_expr(value);
-                }
-                if !overlay
-                    .bindings
-                    .iter()
-                    .any(|(name, _)| *name == self.key.name)
-                {
-                    self.visit_block(&overlay.body);
-                }
+                self.record_overlay(overlay);
             }
-            ContextUse::Rebind(id) if id.value() == self.key.id.value() => {
-                for fragment in operation.fragments() {
-                    if let FragmentSyntax::Expression(expr) = &fragment.syntax {
-                        self.visit_expr(expr);
-                    }
-                }
-            }
-            _ => {
-                for fragment in operation.fragments() {
-                    let mut names = Vec::new();
-                    for pattern in &fragment.bindings {
-                        pattern_names(pattern, &mut names);
-                    }
-                    self.with_names(names, |this| match &fragment.syntax {
-                        FragmentSyntax::Expression(expr) => this.visit_expr(expr),
-                        FragmentSyntax::Block(block) => this.visit_block(block),
-                    });
-                }
-            }
+            None => self.visit_fragments(&operation),
         }
+    }
+}
+
+impl Uses<'_, '_> {
+    fn visit_fragments(&mut self, operation: &OperationInfo) {
+        let effects = operation.annotation::<ContextEffects>();
+        let reads = self.matches_ids(
+            effects
+                .into_iter()
+                .flat_map(|effects| effects.reads.iter().copied())
+                .map(WireId::from_type_id),
+        );
+        if reads.known_value() == Some(true) {
+            self.uses.or(reads);
+            return;
+        }
+        for (index, fragment) in operation.fragments().iter().enumerate() {
+            let shadows = self.matches_ids(
+                effects
+                    .into_iter()
+                    .flat_map(|effects| &effects.rebindings)
+                    .filter(|(fragment, _)| *fragment == index)
+                    .map(|&(_, key)| WireId::from_type_id(key)),
+            );
+            let mut names = Vec::new();
+            for pattern in &fragment.bindings {
+                pattern_names(pattern, &mut names);
+            }
+            self.with_names(names, |this| {
+                this.unless_shadowed(shadows, |this| match &fragment.syntax {
+                    FragmentSyntax::Expression(expr) => this.visit_expr(expr),
+                    FragmentSyntax::Block(block) => this.visit_block(block),
+                });
+            });
+        }
+        self.uses.or(reads);
     }
 }

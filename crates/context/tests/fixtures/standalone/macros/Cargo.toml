@@ -1,0 +1,14 @@
+[package]
+name = "otaru-context-standalone-macros"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+otaru-context = { path = "../../../..", default-features = false, features = ["key-macros"] }
+otaru-example-context-keys = { path = "../../../../../../examples/context-keys" }
+proc-macro2 = "1"
+quote = "1"

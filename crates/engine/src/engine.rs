@@ -21,10 +21,10 @@ use syn::{
 };
 
 pub use crate::compiler::{
-    ArgumentSuffix,
     CompileContext,
-    ExprTransform,
-    Plugin,
+    ExprTransformPlugin,
+    PrefixPlugin,
+    SuffixPlugin,
 };
 use crate::graph::{
     Extension,
@@ -40,6 +40,20 @@ pub struct Engine {
     pub(crate) profile_hook: Option<Path>,
     settings: HashMap<TypeId, Box<dyn Any>>,
     pub(crate) graph: PluginGraph,
+}
+
+/// Where a registered keyword can be offered in a source document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeywordPosition {
+    Prefix { block_form: bool },
+    ArgumentSuffix,
+}
+
+/// A syntax contribution shared by the compiler and editor tooling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeywordMetadata {
+    pub keyword: &'static str,
+    pub position: KeywordPosition,
 }
 
 impl Engine {
@@ -83,7 +97,10 @@ impl Engine {
     }
 
     /// Register an identifier or the `#` prefix. Rust attributes keep their syntax.
-    pub fn register_prefix(&mut self, plugin: impl Plugin + 'static) -> syn::Result<PluginId> {
+    pub fn register_prefix(
+        &mut self,
+        plugin: impl PrefixPlugin + 'static,
+    ) -> syn::Result<PluginId> {
         let keyword = plugin.keyword();
         validate_keyword(keyword, true)?;
         Ok(self.graph.add(Extension::prefix(keyword, plugin)))
@@ -93,7 +110,7 @@ impl Engine {
     pub fn replace_prefix(
         &mut self,
         id: PluginId,
-        plugin: impl Plugin + 'static,
+        plugin: impl PrefixPlugin + 'static,
     ) -> syn::Result<()> {
         let keyword = plugin.keyword();
         validate_keyword(keyword, true)?;
@@ -107,7 +124,7 @@ impl Engine {
     /// Register an identifier after a call's argument list.
     pub fn register_suffix(
         &mut self,
-        suffix: impl ArgumentSuffix + 'static,
+        suffix: impl SuffixPlugin + 'static,
     ) -> syn::Result<PluginId> {
         let keyword = suffix.keyword();
         validate_keyword(keyword, false)?;
@@ -117,13 +134,37 @@ impl Engine {
         }))
     }
 
-    pub fn register_transform(&mut self, transform: impl ExprTransform + 'static) -> PluginId {
+    pub fn register_transform(
+        &mut self,
+        transform: impl ExprTransformPlugin + 'static,
+    ) -> PluginId {
         self.graph.add(Extension::Transform(Box::new(transform)))
     }
 
     /// Require `first` to run before `second` when they share an extension point.
     pub fn before(&mut self, first: PluginId, second: PluginId) -> syn::Result<()> {
         self.graph.before(first, second)
+    }
+
+    /// List the active syntax contributions in plugin order.
+    pub fn keyword_metadata(&self) -> impl Iterator<Item = KeywordMetadata> {
+        self.graph
+            .in_order()
+            .filter_map(|(_, extension)| match extension {
+                Extension::Prefix {
+                    keyword, plugin, ..
+                } => Some(KeywordMetadata {
+                    keyword,
+                    position: KeywordPosition::Prefix {
+                        block_form: plugin.block_form(),
+                    },
+                }),
+                Extension::Suffix { keyword, .. } => Some(KeywordMetadata {
+                    keyword,
+                    position: KeywordPosition::ArgumentSuffix,
+                }),
+                Extension::Transform(_) => None,
+            })
     }
 
     /// Parse a DSL block for a frontend that supplies its own input syntax.
@@ -133,9 +174,9 @@ impl Engine {
         Ok(crate::ParsedBlock { block, arena })
     }
 
-    pub fn render(&self, plan: &crate::Plan, environment: TokenStream) -> TokenStream {
+    pub fn render(&self, plan: &crate::Plan) -> TokenStream {
         let protocol = self.protocol();
-        quote::quote!(#protocol::render! { context [#environment] plan #plan })
+        quote::quote!(#protocol::render! { plan #plan })
     }
 
     /// Compile a parsed block to the shared protocol's token plan.

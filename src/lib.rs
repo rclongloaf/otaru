@@ -1,28 +1,45 @@
 //! Tools for defining and extending DSLs embedded in Rust.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "support")]
+#[doc(hidden)]
+pub use otaru_context as __context_support;
+
 /// Engine, plugin, and protocol imports for dialect authors.
 pub mod prelude {
     #[cfg(feature = "compiler")]
     pub use otaru_closure as closure;
+    #[cfg(feature = "support")]
+    /// Typed Rust context bindings.
+    pub mod context {
+        /// Declare a function's context using keys and sets joined by `+`.
+        ///
+        /// Use `#[context_attr(support = path::to::context, Key)]` to override
+        /// the support path when the facade dependency is renamed.
+        #[doc(inline)]
+        pub use otaru_context::__otaru_context_for_facade as context_attr;
+        pub use otaru_context::*;
+    }
     #[cfg(any(feature = "compiler", feature = "support"))]
-    pub use otaru_context as context;
+    pub use otaru_context_dsl as context_dsl;
     #[cfg(feature = "compiler")]
     pub use otaru_engine::{
-        ArgumentSuffix,
         CompileContext,
         Engine,
-        ExprTransform,
+        ExprTransformPlugin,
         Fragment,
         FragmentSyntax,
+        KeywordMetadata,
+        KeywordPosition,
         Operation,
         OperationInfo,
         ParseContext,
         ParsedBlock,
         Plan,
-        Plugin,
         PluginId,
         Predicate,
+        PrefixPlugin,
+        SuffixPlugin,
         TransformContext,
         finish,
     };

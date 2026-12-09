@@ -152,7 +152,7 @@ impl Template {
                 Piece::Operation(Emission { handler, payload }) => {
                     let handler = self.parameter(handler);
                     let payload = self.parameter(payload);
-                    quote!(#handler! { context $environment payload {#payload} })
+                    quote!(#handler! { payload {#payload} })
                 }
                 Piece::Group(source, parts) => {
                     let mut group = Group::new(source.delimiter(), self.body(parts));
@@ -218,7 +218,7 @@ impl ToTokens for Plan {
                 arguments,
                 ..
             } = template;
-            output.extend(quote!([template ($environment:tt #parameters) {#body} [#arguments]]));
+            output.extend(quote!([template (#parameters) {#body} [#arguments]]));
         } else if has_operations(pieces) {
             let mut flat = TokenStream::new();
             let mut prefix = TokenStream::new();

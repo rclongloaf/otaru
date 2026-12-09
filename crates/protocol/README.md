@@ -2,7 +2,7 @@
 
 Dependency-free macros for rendering compiled Rust fragments and making metadata requests during expansion.
 
-- `render!` expands an engine plan with the supplied environment. Plugin emitters receive the same environment and may render their child plans with different bindings.
+- `render! { plan … }` expands an engine plan. Plugin emitters receive `payload { … }`. A context-aware emitter can read the lexical context through `otaru-context` and install a context for its child plan.
 - `query!` calls a companion macro with a topic and the path to the continuation. The companion's `@dsl_metadata v1` arm expands the continuation with `state` and `answer`. The plugin defines the answer's shape for its topic.
 - `test!` evaluates a compile-time predicate. It returns `result yes` or `result no` to the continuation. A prepared predicate expands each metadata query independently and combines the answers before rendering the selected plan.
 

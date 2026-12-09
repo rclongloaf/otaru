@@ -2,9 +2,9 @@
 #![forbid(unsafe_code)]
 
 use otaru_engine::{
-    ArgumentSuffix,
     Engine,
     ParseContext,
+    SuffixPlugin,
 };
 use syn::{
     Expr,
@@ -22,7 +22,7 @@ pub fn install(engine: &mut Engine) -> Result<()> {
 
 struct With;
 
-impl ArgumentSuffix for With {
+impl SuffixPlugin for With {
     fn keyword(&self) -> &'static str {
         "with"
     }

@@ -48,14 +48,14 @@ proc-macro = true
 Put the following code in `otaru-example-macros/src/lib.rs`.
 
 ```rust
-use otaru::prelude::{CompileContext, Engine, Operation, ParseContext, Plugin, finish};
+use otaru::prelude::{CompileContext, Engine, Operation, ParseContext, PrefixPlugin, finish};
 use proc_macro::TokenStream;
 use syn::{Expr, LitInt, Result, parse::ParseStream, parse_quote};
 
 pub(crate) struct Seconds;
 struct DurationLiteral;
 
-impl Plugin for Seconds {
+impl PrefixPlugin for Seconds {
     type Parsed = LitInt;
 
     fn keyword(&self) -> &'static str {
@@ -88,7 +88,7 @@ fn expand(input: TokenStream, engine: Result<Engine>) -> TokenStream {
         let engine = engine?;
         let block = engine.parse_block(input.into())?;
         let plan = engine.plan_block(block, Vec::new())?;
-        Ok(engine.render(&plan, Default::default()))
+        Ok(engine.render(&plan))
     })())
     .into()
 }
@@ -101,13 +101,13 @@ pub fn seconds_expr(input: TokenStream) -> TokenStream {
 
 ### How the macro uses Otaru
 
-`register_prefix(Seconds)` attaches the plugin to the keyword returned by `Plugin::keyword`. When the engine sees `seconds`, it calls `Plugin::parse` with the remaining tokens. `Operation::new(literal)` stores the parsed `LitInt` and `annotate(DurationLiteral)` attaches a marker other plugins can read. A parser that shares a keyword can return `Ok(None)` to let the next parser try, or return an error for invalid input.
+`register_prefix(Seconds)` attaches the plugin to the keyword returned by `PrefixPlugin::keyword`. When the engine sees `seconds`, it calls `PrefixPlugin::parse` with the remaining tokens. `Operation::new(literal)` stores the parsed `LitInt` and `annotate(DurationLiteral)` attaches a marker other plugins can read. A parser that shares a keyword can return `Ok(None)` to let the next parser try, or return an error for invalid input.
 
-The engine clones the stored `Parsed` value for `Plugin::lower`. This example checks that the integer fits in a `u64` and uses `syn::parse_quote!` to build the Rust expression `Duration::from_secs(...)`. At the macro boundary, `finish` turns a successful result into output tokens or a `syn::Error` into a `compile_error!` invocation.
+The engine clones the stored `Parsed` value for `PrefixPlugin::lower`. This example checks that the integer fits in a `u64` and uses `syn::parse_quote!` to build the Rust expression `Duration::from_secs(...)`. At the macro boundary, `finish` turns a successful result into output tokens or a `syn::Error` into a `compile_error!` invocation.
 
-The **expansion protocol** is the format the engine uses to pass a compiled plan to the macros that expand it. `parse_block` turns the input tokens into a `ParsedBlock`, and `plan_block` compiles that block into a `Plan`. `Engine::render` takes the plan and initial context bindings and emits a call to `::otaru_protocol::render!`. That macro expands the plan in the caller. Here the resulting Rust code adds two `Duration::from_secs` values. [Generated call and protocol paths](#expansion-protocol)
+The **expansion protocol** is the format the engine uses to pass a compiled plan to the macros that expand it. `parse_block` turns the input tokens into a `ParsedBlock`, and `plan_block` compiles that block into a `Plan`. `Engine::render` takes the plan and emits a call to `::otaru_protocol::render!`. That macro expands the plan in the caller. Here the resulting Rust code adds two `Duration::from_secs` values. [Generated call and protocol paths](#expansion-protocol)
 
-`Engine::new` takes the path to those macros as it will appear in the caller. That's why the calling crate below depends on `otaru-protocol`. The two empty inputs in the example are the list of visible outer names passed to `plan_block` and the initial context bindings passed to `render`. [Engine setup](examples/macros/src/lib.rs) · [Expansion protocol](crates/protocol/README.md)
+`Engine::new` takes the path to those macros as it will appear in the caller. That's why the calling crate below depends on `otaru-protocol`. The empty list passed to `plan_block` contains the outer names visible to the DSL. [Engine setup](examples/macros/src/lib.rs) · [Expansion protocol](crates/protocol/README.md)
 
 ### Create the calling crate
 
@@ -152,7 +152,7 @@ let (from_outer, from_literal) = time_expr! {
 
 ### From a nested block to an expression
 
-`Twice` implements `Plugin<Parsed = Block>`. Returning `true` from `block_form` gives the operation the statement syntax of a braced Rust block. `ParseContext::block(input)` reads the braced input as a `syn::Block` and recognizes nested DSL operations. `Fragment::block(&body)` describes that block for analysis, and `with_fragments` attaches it to the operation so an enclosing plugin can inspect the nested Rust code.
+`Twice` implements `PrefixPlugin<Parsed = Block>`. Returning `true` from `block_form` gives the operation the statement syntax of a braced Rust block. `ParseContext::block(input)` reads the braced input as a `syn::Block` and recognizes nested DSL operations. `Fragment::block(&body)` describes that block for analysis, and `with_fragments` attaches it to the operation so an enclosing plugin can inspect the nested Rust code.
 
 In `lower`, the body goes from `syn::Block` to `Plan` to `syn::Expr`.
 
@@ -161,7 +161,7 @@ In `lower`, the body goes from `syn::Block` to `Plan` to `syn::Expr`.
 - `cx.fresh_ident("twice_value")` generates an identifier for the temporary variable. The generated Rust evaluates the body once, stores the result, and adds that value to itself.
 
 ```rust
-impl Plugin for Twice {
+impl PrefixPlugin for Twice {
     type Parsed = Block;
 
     fn keyword(&self) -> &'static str {
@@ -245,10 +245,10 @@ let scaled = time_expr! { multiply(seconds 2) by 3 };
 let adjusted = time_expr! { adjust(seconds 2) with |delay| { delay + seconds 1 } };
 ```
 
-The `ArgumentSuffix` parser for `by` receives the tokens after the keyword. `Ok(Some(expr))` appends an argument to the call, `Ok(None)` lets another handler try, and `Err(error)` reports invalid input. Here `expr` is an integer. The same mechanism lets `with` append a closure whose body contains DSL syntax. [Suffix implementation](examples/macros/src/plugins.rs) · [Caller](examples/src/bin/suffixes.rs)
+The `SuffixPlugin` parser for `by` receives the tokens after the keyword. `Ok(Some(expr))` appends an argument to the call, `Ok(None)` lets another handler try, and `Err(error)` reports invalid input. Here `expr` is an integer. The same mechanism lets `with` append a closure whose body contains DSL syntax. [Suffix implementation](examples/macros/src/plugins.rs) · [Caller](examples/src/bin/suffixes.rs)
 
 ```rust
-impl ArgumentSuffix for By {
+impl SuffixPlugin for By {
     fn keyword(&self) -> &'static str {
         "by"
     }
@@ -262,10 +262,10 @@ impl ArgumentSuffix for By {
 
 ## Rewrite an expression and set plugin order
 
-Run `cargo run --manifest-path examples/Cargo.toml --bin transforms`. Both instances of `TraceIf` implement `ExprTransform`. `name()` provides a label for diagnostics, `accepts` checks whether the current expression is an `Expr::If`, and `transform` can edit it or schedule a rewrite. In this example, `cx.after_children` schedules a closure that receives the lowered expression and a mutable `CompileContext`. The closure returns the new expression with tracing added.
+Run `cargo run --manifest-path examples/Cargo.toml --bin transforms`. Both instances of `TraceIf` implement `ExprTransformPlugin`. `name()` provides a label for diagnostics, `accepts` checks whether the current expression is an `Expr::If`, and `transform` can edit it or schedule a rewrite. In this example, `cx.after_children` schedules a closure that receives the lowered expression and a mutable `CompileContext`. The closure returns the new expression with tracing added.
 
 ```rust
-impl ExprTransform for TraceIf {
+impl ExprTransformPlugin for TraceIf {
     fn name(&self) -> &'static str {
         self.0
     }
@@ -301,48 +301,39 @@ Both transforms match the same expression, so the graph must establish their rel
 
 ## Add a typed context key
 
-Run `cargo run --manifest-path examples/Cargo.toml --bin context`. Here `context_engine()` starts with `engine()` from the repository's example macros, which already registers `seconds` and the other extensions. It then adds context support.
+Run `cargo run --manifest-path examples/Cargo.toml --bin context`. Here `typed_engine()` starts with `engine()` from the repository's example macros, which already registers `seconds` and the other extensions. It then adds context support.
 
-- `context::compiler::install` registers `#Key`, `call`, and `with_context` and takes the path to their support macros in the caller.
-- `contexts(&mut engine)` returns the engine's context registry. `register_key` defines the name, identity, Rust type, and support macros for `Scale`. `register_schema` names the list of keys a function receives.
-- `context::declare_macros!` uses this engine factory to export the `#[contextual]` attribute and the `view!` block macro.
+- `context_dsl::compiler::install` registers `#Key`, `call`, and `with_context` and takes the path to their support macros in the caller.
+- `context_dsl::declare_macros!` uses this engine factory to export the `#[contextual]` attribute and the `view!` block macro.
 
-The caller enables the `support` feature and uses `declare_context_key!` to export the lookup macro for the same key ID. [Compiler setup](examples/macros/src/lib.rs) · [Caller and lookup](examples/src/bin/context.rs)
+Define the marker in a shared crate and export its companion with `otaru_context::declare_key_macros!` in the proc-macro crate. The caller enables `otaru-context-dsl/support` and imports both under the same name. [Marker](examples/context-keys/src/lib.rs) · [Compiler setup](examples/macros/src/lib.rs) · [Caller](examples/src/bin/context.rs)
 
 ```rust
-fn context_engine() -> Result<Engine> {
-    use context::compiler::{
-        ContextKey,
-        contexts,
-    };
+use otaru::prelude::context_dsl;
 
+fn typed_engine() -> Result<Engine> {
     let mut engine = engine()?;
-    context::compiler::install(&mut engine, parse_quote!(::otaru_context))?;
-    let registry = contexts(&mut engine);
-    registry.register_key(ContextKey {
-        name: parse_quote!(Scale),
-        id: parse_quote!("time::Scale"),
-        ty: parse_quote!(u32),
-        lookup: parse_quote!(crate::lookup_scale),
-        pass: parse_quote!(crate::copy_scale),
-        save: parse_quote!(crate::copy_scale),
-        restore: parse_quote!(crate::copy_scale),
-    })?;
-    registry.register_schema("Scaled", &["Scale"])?;
+    context_dsl::compiler::install(&mut engine, parse_quote!(::otaru_context_dsl))?;
     Ok(engine)
 }
 
-context::declare_macros!(
-    context_engine,
+otaru_context::declare_key_macros!(Scale = otaru_example_context_keys::Scale);
+context_dsl::declare_macros!(
+    typed_engine,
     attribute_name = contextual,
-    block_name = view
+    block_name = view,
+    schema_resolver = __contextual_schema,
+    macro_crate = ::otaru_example_macros,
 );
 ```
 
-The function marked with `#[contextual(context(Scaled))]` reads `#Scale`. The lookup uses the same key ID as registration. The `pass` macro supplies the current value, `save` makes a snapshot for later use, and `restore` produces a value from that snapshot. Since `u32` is `Copy`, the example uses `copy_scale!` for all three.
+The function declares `Scale` in its schema. The caller passes the active binding as an ordinary Rust argument.
 
 ```rust
-#[contextual(context(Scaled))]
+use otaru_example_context_keys::Scale;
+use otaru_example_macros::{Scale, contextual, view};
+
+#[contextual(context(Scale))]
 pub fn scaled(delay: Duration) -> Duration {
     view! { delay * #Scale }
 }
@@ -370,10 +361,10 @@ A procedural macro can return another macro invocation. Otaru uses this to compi
 For an expression such as `2 + 3`, the generated invocation at the standard protocol path looks like this. The example runs this invocation directly.
 
 ```rust
-let direct = ::otaru_protocol::render! { context [] plan [raw { 2 + 3 }] };
+let direct = ::otaru_protocol::render! { plan [raw { 2 + 3 }] };
 ```
 
-`context []` is the empty context passed to the renderer. `plan [raw { ... }]` carries Rust tokens that `render!` puts into the resulting block. The expression evaluates to `5`. For a nested operation, the plan can tell the renderer to call a support macro. For a conditional plan, the renderer can choose between two fragments. All of these expansions happen during Rust compilation.
+`plan [raw { ... }]` carries Rust tokens that `render!` puts into the resulting block. The expression evaluates to `5`. For a nested operation, the plan can tell the renderer to call a support macro. For a conditional plan, the renderer can choose between two fragments. All of these expansions happen during Rust compilation.
 
 ### Why the engine takes a path
 
@@ -408,9 +399,9 @@ A dialect can supply a compatible macro at the chosen path. For example, a wrapp
 ```rust
 #[macro_export]
 macro_rules! traced_render {
-    (context $env:tt plan $plan:tt) => {{
+    (plan $plan:tt) => {{
         eprintln!("wrapper rendered a block");
-        ::otaru_protocol::render! { context $env plan $plan }
+        ::otaru_protocol::render! { plan $plan }
     }};
 }
 
@@ -443,7 +434,7 @@ Run `cargo run --manifest-path examples/Cargo.toml --bin metadata`. This example
 let methods = routes! { (get_route [live], get_route [update]) };
 ```
 
-In `impl Plugin for GetRoute`, `Predicate::test` builds a condition from a probe macro path and the tokens to pass it. `Plan::raw` wraps ready-to-emit Rust tokens such as `true` or `false` in a plan. `cx.choice_plan` takes the condition and both plans, and the renderer can select the branch when it resolves the probe in the calling crate. `embed` places that choice in the expression returned by `lower`. The probe also resolves for `live`, an import alias. The example prints `(true, false)`. [Lowering code](crates/engine/tests/fixtures/routes/macros/src/lib.rs) · [Caller and metadata probe](examples/src/bin/metadata.rs)
+In `impl PrefixPlugin for GetRoute`, `Predicate::test` builds a condition from a probe macro path and the tokens to pass it. `Plan::raw` wraps ready-to-emit Rust tokens such as `true` or `false` in a plan. `cx.choice_plan` takes the condition and both plans, and the renderer can select the branch when it resolves the probe in the calling crate. `embed` places that choice in the expression returned by `lower`. The probe also resolves for `live`, an import alias. The example prints `(true, false)`. [Lowering code](crates/engine/tests/fixtures/routes/macros/src/lib.rs) · [Caller and metadata probe](examples/src/bin/metadata.rs)
 
 ```rust
 fn lower(&self, target: Self::Parsed, cx: &mut CompileContext) -> Result<Expr> {
@@ -454,7 +445,7 @@ fn lower(&self, target: Self::Parsed, cx: &mut CompileContext) -> Result<Expr> {
 
 ## Crates
 
-The compiler and plugin API is available through `otaru::prelude`. Procedural macro crates can enable `compiler`, while callers depend on `otaru-protocol` and on `otaru-context` with `support` when generated code uses context keys. [Engine API](crates/engine/README.md) · [Expansion protocol](crates/protocol/README.md) · [Context API](crates/context/README.md)
+The compiler and plugin API is available through `otaru::prelude`. Procedural macro crates can enable `compiler`, while callers depend on `otaru-protocol` and on `otaru-context-dsl` with `support` when generated code uses DSL context syntax. Use `otaru-context` for context in ordinary Rust. [Engine API](crates/engine/README.md) · [Expansion protocol](crates/protocol/README.md) · [Context API](crates/context/README.md)
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
@@ -507,14 +498,14 @@ proc-macro = true
 Поместите этот код в `otaru-example-macros/src/lib.rs`.
 
 ```rust
-use otaru::prelude::{CompileContext, Engine, Operation, ParseContext, Plugin, finish};
+use otaru::prelude::{CompileContext, Engine, Operation, ParseContext, PrefixPlugin, finish};
 use proc_macro::TokenStream;
 use syn::{Expr, LitInt, Result, parse::ParseStream, parse_quote};
 
 pub(crate) struct Seconds;
 struct DurationLiteral;
 
-impl Plugin for Seconds {
+impl PrefixPlugin for Seconds {
     type Parsed = LitInt;
 
     fn keyword(&self) -> &'static str {
@@ -547,7 +538,7 @@ fn expand(input: TokenStream, engine: Result<Engine>) -> TokenStream {
         let engine = engine?;
         let block = engine.parse_block(input.into())?;
         let plan = engine.plan_block(block, Vec::new())?;
-        Ok(engine.render(&plan, Default::default()))
+        Ok(engine.render(&plan))
     })())
     .into()
 }
@@ -560,13 +551,13 @@ pub fn seconds_expr(input: TokenStream) -> TokenStream {
 
 ### Как макрос использует Otaru
 
-`register_prefix(Seconds)` привязывает плагин к ключевому слову, которое возвращает `Plugin::keyword`. Когда движок встречает `seconds`, он передаёт оставшиеся токены в `Plugin::parse`. `Operation::new(literal)` сохраняет разобранный `LitInt`, а `annotate(DurationLiteral)` добавляет метку, которую может прочитать другой плагин. Если ключевое слово общее для нескольких обработчиков, парсер может вернуть `Ok(None)`, чтобы движок попробовал следующий, или сообщить об ошибке ввода.
+`register_prefix(Seconds)` привязывает плагин к ключевому слову, которое возвращает `PrefixPlugin::keyword`. Когда движок встречает `seconds`, он передаёт оставшиеся токены в `PrefixPlugin::parse`. `Operation::new(literal)` сохраняет разобранный `LitInt`, а `annotate(DurationLiteral)` добавляет метку, которую может прочитать другой плагин. Если ключевое слово общее для нескольких обработчиков, парсер может вернуть `Ok(None)`, чтобы движок попробовал следующий, или сообщить об ошибке ввода.
 
-Движок клонирует сохранённое значение типа `Parsed` для `Plugin::lower`. В примере этот метод проверяет, что число помещается в `u64`, и собирает выражение `Duration::from_secs(...)` через `syn::parse_quote!`. На выходе из процедурного макроса `finish` возвращает токены при успехе и превращает `syn::Error` в вызов `compile_error!` при ошибке.
+Движок клонирует сохранённое значение типа `Parsed` для `PrefixPlugin::lower`. В примере этот метод проверяет, что число помещается в `u64`, и собирает выражение `Duration::from_secs(...)` через `syn::parse_quote!`. На выходе из процедурного макроса `finish` возвращает токены при успехе и превращает `syn::Error` в вызов `compile_error!` при ошибке.
 
-**Протокол раскрытия** задаёт формат, в котором движок передаёт скомпилированный план макросам раскрытия. `parse_block` разбирает входные токены в `ParsedBlock`, а `plan_block` компилирует этот блок в `Plan`. `Engine::render` принимает план и начальные связывания контекста и генерирует вызов `::otaru_protocol::render!`. Этот макрос разворачивает план в вызывающем крейте. Здесь получится сложение двух значений из `Duration::from_secs`. [Сгенерированный вызов и пути к протоколу](#протокол-раскрытия)
+**Протокол раскрытия** задаёт формат, в котором движок передаёт скомпилированный план макросам раскрытия. `parse_block` разбирает входные токены в `ParsedBlock`, а `plan_block` компилирует этот блок в `Plan`. `Engine::render` принимает план и генерирует вызов `::otaru_protocol::render!`. Этот макрос разворачивает план в вызывающем крейте. Здесь получится сложение двух значений из `Duration::from_secs`. [Сгенерированный вызов и пути к протоколу](#протокол-раскрытия)
 
-В `Engine::new` передаётся путь к этим макросам в вызывающем крейте. Поэтому крейту, который вызывает `seconds_expr!`, нужна зависимость от `otaru-protocol`. В этом примере список видимых внешних имён для `plan_block` и начальные связывания контекста для `render` пусты. [Настройка движка](examples/macros/src/lib.rs) · [Протокол раскрытия](crates/protocol/README.md)
+В `Engine::new` передаётся путь к этим макросам в вызывающем крейте. Поэтому крейту, который вызывает `seconds_expr!`, нужна зависимость от `otaru-protocol`. В этом примере `plan_block` получает пустой список видимых внешних имён. [Настройка движка](examples/macros/src/lib.rs) · [Протокол раскрытия](crates/protocol/README.md)
 
 ### Создайте вызывающий крейт
 
@@ -611,7 +602,7 @@ let (from_outer, from_literal) = time_expr! {
 
 ### Как вложенный блок превращается в выражение
 
-`Twice` реализует `Plugin<Parsed = Block>`. Когда `block_form` возвращает `true`, для операции действует тот же синтаксис инструкции, что и у блока Rust в фигурных скобках. `ParseContext::block(input)` разбирает содержимое скобок в `syn::Block` и распознаёт вложенные операции DSL. `Fragment::block(&body)` описывает этот блок для анализа, а `with_fragments` добавляет его к операции, чтобы плагин, обрабатывающий внешний блок, мог заглянуть во вложенный код.
+`Twice` реализует `PrefixPlugin<Parsed = Block>`. Когда `block_form` возвращает `true`, для операции действует тот же синтаксис инструкции, что и у блока Rust в фигурных скобках. `ParseContext::block(input)` разбирает содержимое скобок в `syn::Block` и распознаёт вложенные операции DSL. `Fragment::block(&body)` описывает этот блок для анализа, а `with_fragments` добавляет его к операции, чтобы плагин, обрабатывающий внешний блок, мог заглянуть во вложенный код.
 
 В `lower` тело проходит путь `syn::Block → Plan → syn::Expr`.
 
@@ -620,7 +611,7 @@ let (from_outer, from_literal) = time_expr! {
 - `cx.fresh_ident("twice_value")` создаёт имя для временной переменной. Сгенерированный Rust один раз вычисляет тело, сохраняет результат и складывает это значение с собой.
 
 ```rust
-impl Plugin for Twice {
+impl PrefixPlugin for Twice {
     type Parsed = Block;
 
     fn keyword(&self) -> &'static str {
@@ -704,10 +695,10 @@ let scaled = time_expr! { multiply(seconds 2) by 3 };
 let adjusted = time_expr! { adjust(seconds 2) with |delay| { delay + seconds 1 } };
 ```
 
-Парсер `ArgumentSuffix` для `by` получает токены после ключевого слова. `Ok(Some(expr))` добавляет аргумент к вызову, `Ok(None)` даёт попробовать другому обработчику, а `Err(error)` сообщает об ошибке ввода. Здесь `expr` — целое число. Через тот же механизм `with` передаёт замыкание, в теле которого работает DSL. [Реализация суффикса](examples/macros/src/plugins.rs) · [Вызывающий код](examples/src/bin/suffixes.rs)
+Парсер `SuffixPlugin` для `by` получает токены после ключевого слова. `Ok(Some(expr))` добавляет аргумент к вызову, `Ok(None)` даёт попробовать другому обработчику, а `Err(error)` сообщает об ошибке ввода. Здесь `expr` — целое число. Через тот же механизм `with` передаёт замыкание, в теле которого работает DSL. [Реализация суффикса](examples/macros/src/plugins.rs) · [Вызывающий код](examples/src/bin/suffixes.rs)
 
 ```rust
-impl ArgumentSuffix for By {
+impl SuffixPlugin for By {
     fn keyword(&self) -> &'static str {
         "by"
     }
@@ -721,10 +712,10 @@ impl ArgumentSuffix for By {
 
 ## Преобразуйте выражение и задайте порядок плагинов
 
-Запустите `cargo run --manifest-path examples/Cargo.toml --bin transforms`. Обе регистрации `TraceIf` реализуют `ExprTransform`. Метод `name()` задаёт имя для диагностики, `accepts` проверяет, что текущее выражение — `Expr::If`, а `transform` может изменить его или запланировать преобразование. В примере `cx.after_children` принимает замыкание, которое получит уже скомпилированное выражение и изменяемый `CompileContext`. Замыкание возвращает новое выражение с трассировкой.
+Запустите `cargo run --manifest-path examples/Cargo.toml --bin transforms`. Обе регистрации `TraceIf` реализуют `ExprTransformPlugin`. Метод `name()` задаёт имя для диагностики, `accepts` проверяет, что текущее выражение — `Expr::If`, а `transform` может изменить его или запланировать преобразование. В примере `cx.after_children` принимает замыкание, которое получит уже скомпилированное выражение и изменяемый `CompileContext`. Замыкание возвращает новое выражение с трассировкой.
 
 ```rust
-impl ExprTransform for TraceIf {
+impl ExprTransformPlugin for TraceIf {
     fn name(&self) -> &'static str {
         self.0
     }
@@ -760,48 +751,39 @@ engine.before(inner, outer)?;
 
 ## Добавьте типизированный ключ контекста
 
-Запустите `cargo run --manifest-path examples/Cargo.toml --bin context`. Здесь `context_engine()` использует `engine()` из крейта примеров, где уже зарегистрированы `seconds` и другие расширения. Затем он добавляет поддержку контекста.
+Запустите `cargo run --manifest-path examples/Cargo.toml --bin context`. Здесь `typed_engine()` использует `engine()` из крейта примеров, где уже зарегистрированы `seconds` и другие расширения. Затем он добавляет поддержку контекста.
 
-- `context::compiler::install` регистрирует `#Key`, `call` и `with_context` и принимает путь к их вспомогательным макросам в вызывающем крейте.
-- `contexts(&mut engine)` возвращает реестр ключей и схем этого движка. `register_key` задаёт имя, идентификатор, тип Rust и вспомогательные макросы для `Scale`. `register_schema` даёт имя набору ключей, которые получит функция.
-- `context::declare_macros!` использует функцию настройки движка и экспортирует атрибут `#[contextual]` и блочный макрос `view!`.
+- `context_dsl::compiler::install` регистрирует `#Key`, `call` и `with_context` и принимает путь к их вспомогательным макросам в вызывающем крейте.
+- `context_dsl::declare_macros!` использует функцию настройки движка и экспортирует атрибут `#[contextual]` и блочный макрос `view!`.
 
-Вызывающий крейт включает фичу `support` и экспортирует макрос поиска с тем же идентификатором ключа через `declare_context_key!`. [Настройка компилятора](examples/macros/src/lib.rs) · [Вызывающий код и поиск ключа](examples/src/bin/context.rs)
+Объявите маркер в общем крейте и экспортируйте его макрос-компаньон через `otaru_context::declare_key_macros!` в proc-macro крейте. Вызывающий крейт включает `otaru-context-dsl/support` и импортирует оба под одним именем. [Маркер](examples/context-keys/src/lib.rs) · [Настройка компилятора](examples/macros/src/lib.rs) · [Вызывающий код](examples/src/bin/context.rs)
 
 ```rust
-fn context_engine() -> Result<Engine> {
-    use context::compiler::{
-        ContextKey,
-        contexts,
-    };
+use otaru::prelude::context_dsl;
 
+fn typed_engine() -> Result<Engine> {
     let mut engine = engine()?;
-    context::compiler::install(&mut engine, parse_quote!(::otaru_context))?;
-    let registry = contexts(&mut engine);
-    registry.register_key(ContextKey {
-        name: parse_quote!(Scale),
-        id: parse_quote!("time::Scale"),
-        ty: parse_quote!(u32),
-        lookup: parse_quote!(crate::lookup_scale),
-        pass: parse_quote!(crate::copy_scale),
-        save: parse_quote!(crate::copy_scale),
-        restore: parse_quote!(crate::copy_scale),
-    })?;
-    registry.register_schema("Scaled", &["Scale"])?;
+    context_dsl::compiler::install(&mut engine, parse_quote!(::otaru_context_dsl))?;
     Ok(engine)
 }
 
-context::declare_macros!(
-    context_engine,
+otaru_context::declare_key_macros!(Scale = otaru_example_context_keys::Scale);
+context_dsl::declare_macros!(
+    typed_engine,
     attribute_name = contextual,
-    block_name = view
+    block_name = view,
+    schema_resolver = __contextual_schema,
+    macro_crate = ::otaru_example_macros,
 );
 ```
 
-Функция с `#[contextual(context(Scaled))]` читает `#Scale`. Макрос поиска использует тот же идентификатор ключа, что и при регистрации. Макрос из поля `pass` передаёт текущее значение, `save` делает снимок для дальнейшего использования, а `restore` получает значение из снимка. Тип `u32` реализует `Copy`, поэтому в примере для всех трёх операций используется `copy_scale!`.
+Функция объявляет `Scale` в своей схеме. Вызывающий код передаёт активную привязку обычным аргументом Rust.
 
 ```rust
-#[contextual(context(Scaled))]
+use otaru_example_context_keys::Scale;
+use otaru_example_macros::{Scale, contextual, view};
+
+#[contextual(context(Scale))]
 pub fn scaled(delay: Duration) -> Duration {
     view! { delay * #Scale }
 }
@@ -829,10 +811,10 @@ let (default, overridden, restored) = view!(context { Scale: 2 }, {
 Для выражения `2 + 3` вызов со стандартным путём к протоколу выглядит так. В примере этот вызов выполняется напрямую.
 
 ```rust
-let direct = ::otaru_protocol::render! { context [] plan [raw { 2 + 3 }] };
+let direct = ::otaru_protocol::render! { plan [raw { 2 + 3 }] };
 ```
 
-`context []` — пустой контекст для раскрытия. `plan [raw { ... }]` содержит токены Rust, которые `render!` вставляет в итоговый блок. Выражение вычисляется в `5`. Для вложенной операции план может указать вспомогательный макрос, а для условного плана раскрытие может выбрать один из двух фрагментов. Все эти раскрытия происходят при компиляции Rust.
+`plan [raw { ... }]` содержит токены Rust, которые `render!` вставляет в итоговый блок. Выражение вычисляется в `5`. Для вложенной операции план может указать вспомогательный макрос, а для условного плана раскрытие может выбрать один из двух фрагментов. Все эти раскрытия происходят при компиляции Rust.
 
 ### Зачем передавать путь в движок
 
@@ -867,9 +849,9 @@ let facade = via_facade! { 2 + 3 };
 ```rust
 #[macro_export]
 macro_rules! traced_render {
-    (context $env:tt plan $plan:tt) => {{
+    (plan $plan:tt) => {{
         eprintln!("wrapper rendered a block");
-        ::otaru_protocol::render! { context $env plan $plan }
+        ::otaru_protocol::render! { plan $plan }
     }};
 }
 
@@ -902,7 +884,7 @@ let wrapped = via_wrapper! { 2 + 3 };
 let methods = routes! { (get_route [live], get_route [update]) };
 ```
 
-В `impl Plugin for GetRoute` вызов `Predicate::test` строит условие из пути к проверочному макросу и токенов, которые нужно ему передать. `Plan::raw` оборачивает готовые Rust-токены, например `true` или `false`, в план. `cx.choice_plan` принимает условие и два плана. Макрос раскрытия может выбрать ветку после проверки в вызывающем крейте. `embed` вставляет этот выбор в выражение, которое возвращает `lower`. Проверка работает и для `live`, импортированного под другим именем. Пример выведет `(true, false)`. [Код генерации](crates/engine/tests/fixtures/routes/macros/src/lib.rs) · [Вызывающий код и запрос метаданных](examples/src/bin/metadata.rs)
+В `impl PrefixPlugin for GetRoute` вызов `Predicate::test` строит условие из пути к проверочному макросу и токенов, которые нужно ему передать. `Plan::raw` оборачивает готовые Rust-токены, например `true` или `false`, в план. `cx.choice_plan` принимает условие и два плана. Макрос раскрытия может выбрать ветку после проверки в вызывающем крейте. `embed` вставляет этот выбор в выражение, которое возвращает `lower`. Проверка работает и для `live`, импортированного под другим именем. Пример выведет `(true, false)`. [Код генерации](crates/engine/tests/fixtures/routes/macros/src/lib.rs) · [Вызывающий код и запрос метаданных](examples/src/bin/metadata.rs)
 
 ```rust
 fn lower(&self, target: Self::Parsed, cx: &mut CompileContext) -> Result<Expr> {
@@ -913,7 +895,7 @@ fn lower(&self, target: Self::Parsed, cx: &mut CompileContext) -> Result<Expr> {
 
 ## Крейты
 
-API компилятора и плагинов доступен через `otaru::prelude`. Крейту процедурного макроса нужна фича `compiler`, вызывающему крейту — `otaru-protocol`, а если сгенерированный код использует контекстные ключи, ещё `otaru-context` с фичей `support`. [API движка](crates/engine/README.md) · [Протокол раскрытия](crates/protocol/README.md) · [API контекста](crates/context/README.md)
+API компилятора и плагинов доступен через `otaru::prelude`. Крейту процедурного макроса нужна фича `compiler`, вызывающему крейту — `otaru-protocol`, а если сгенерированный код использует контекстные ключи, ещё `otaru-context-dsl` с фичей `support`. Для работы с контекстом в обычном Rust используется `otaru-context`. [API движка](crates/engine/README.md) · [Протокол раскрытия](crates/protocol/README.md) · [API контекста](crates/context/README.md)
 
 Доступно по лицензии [MIT](LICENSE-MIT) или [Apache-2.0](LICENSE-APACHE) на выбор.
 

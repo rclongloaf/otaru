@@ -1,0 +1,10 @@
+[package]
+name = "otaru-context-renamed-facade-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+renamed-otaru = { package = "otaru", path = "../../../../../..", default-features = false, features = ["support"] }
+otaru-context-standalone-macros.workspace = true
+otaru-example-context-keys.workspace = true

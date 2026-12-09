@@ -7,7 +7,7 @@ name = "otaru"
 version = "0.2.0"
 dependencies = [
  "otaru-closure",
- "otaru-context",
+ "otaru-context-dsl",
  "otaru-engine",
  "otaru-protocol",
 ]
@@ -24,8 +24,28 @@ dependencies = [
 name = "otaru-context"
 version = "0.2.0"
 dependencies = [
+ "otaru-context-macros",
+ "proc-macro2",
+ "quote",
+ "syn",
+]
+
+[[package]]
+name = "otaru-context-dsl"
+version = "0.2.0"
+dependencies = [
+ "otaru-context",
  "otaru-engine",
  "otaru-protocol",
+ "proc-macro2",
+ "quote",
+ "syn",
+]
+
+[[package]]
+name = "otaru-context-macros"
+version = "0.2.0"
+dependencies = [
  "proc-macro2",
  "quote",
  "syn",
@@ -41,10 +61,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "otaru-example-context-keys"
+version = "0.0.0"
+dependencies = [
+ "otaru-context",
+]
+
+[[package]]
 name = "otaru-example-macros"
 version = "0.0.0"
 dependencies = [
  "otaru",
+ "otaru-context",
+ "otaru-example-context-keys",
  "syn",
 ]
 
@@ -53,6 +82,9 @@ name = "otaru-examples"
 version = "0.0.0"
 dependencies = [
  "otaru-context",
+ "otaru-context-dsl",
+ "otaru-context-macros",
+ "otaru-example-context-keys",
  "otaru-example-macros",
  "otaru-protocol",
  "route-handlers",

@@ -6,7 +6,7 @@ use route_macros::routes;
 
 #[macro_export]
 macro_rules! is_get {
-    (context $env:tt payload { target $target:tt } then $next:tt state $state:tt) => {
+    (payload { target $target:tt } then $next:tt state $state:tt) => {
         ::otaru_protocol::query! {
             target $target topic http_method then [$crate::is_get]
             state { then $next state $state }

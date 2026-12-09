@@ -73,7 +73,7 @@ fn match_guards_capture_outer_names_without_leaking_local_bindings() {
 
 struct NumberParser(Option<u8>);
 
-impl crate::Plugin for NumberParser {
+impl crate::PrefixPlugin for NumberParser {
     type Parsed = u8;
     fn keyword(&self) -> &'static str {
         "number"
@@ -143,7 +143,7 @@ fn parsed_operations_belong_to_their_engine() {
 
 struct UnwrapParens;
 
-impl crate::ExprTransform for UnwrapParens {
+impl crate::ExprTransformPlugin for UnwrapParens {
     fn name(&self) -> &'static str {
         "unwrap_parens"
     }
@@ -166,7 +166,7 @@ impl crate::ExprTransform for UnwrapParens {
 
 struct TraceBranches;
 
-impl crate::ExprTransform for TraceBranches {
+impl crate::ExprTransformPlugin for TraceBranches {
     fn name(&self) -> &'static str {
         "trace_branches"
     }
@@ -208,7 +208,7 @@ fn transforms_match_the_expression_produced_by_earlier_plugins() {
 #[test]
 fn a_child_plan_cannot_consume_an_error_from_a_sibling() {
     struct Fails;
-    impl crate::Plugin for Fails {
+    impl crate::PrefixPlugin for Fails {
         type Parsed = ();
         fn keyword(&self) -> &'static str {
             "invalid"
@@ -229,7 +229,7 @@ fn a_child_plan_cannot_consume_an_error_from_a_sibling() {
     }
 
     struct Child;
-    impl crate::Plugin for Child {
+    impl crate::PrefixPlugin for Child {
         type Parsed = syn::Block;
         fn keyword(&self) -> &'static str {
             "child"
@@ -266,7 +266,7 @@ fn a_child_plan_cannot_consume_an_error_from_a_sibling() {
 #[test]
 fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
     struct Prefix(&'static str);
-    impl crate::Plugin for Prefix {
+    impl crate::PrefixPlugin for Prefix {
         type Parsed = ();
 
         fn keyword(&self) -> &'static str {
@@ -287,7 +287,7 @@ fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
     }
 
     struct Suffix(&'static str);
-    impl crate::ArgumentSuffix for Suffix {
+    impl crate::SuffixPlugin for Suffix {
         fn keyword(&self) -> &'static str {
             self.0
         }
@@ -344,7 +344,7 @@ fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
 #[test]
 fn callback_boundary_checks_suffix_arguments_in_their_rust_scope() {
     struct Argument;
-    impl crate::ArgumentSuffix for Argument {
+    impl crate::SuffixPlugin for Argument {
         fn keyword(&self) -> &'static str {
             "argument"
         }
