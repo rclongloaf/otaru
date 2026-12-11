@@ -9,7 +9,7 @@ publish = false
 proc-macro = true
 
 [dependencies]
-otaru-example-context-keys = { path = "../context-keys" }
 otaru = { path = "../..", default-features = false, features = ["compiler"] }
-otaru-context = { path = "../../crates/context", default-features = false, features = ["key-macros"] }
 syn = { version = "3", features = ["full"] }
+otaru-context = { path = "../../crates/context", default-features = false, features = ["key-macros"] }
+otaru-example-context-keys = { path = "../context-keys" }

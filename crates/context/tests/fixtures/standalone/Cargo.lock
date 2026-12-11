@@ -4,18 +4,29 @@ version = 4
 
 [[package]]
 name = "otaru"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "otaru-closure",
  "otaru-context",
  "otaru-context-dsl",
+ "otaru-engine",
  "otaru-protocol",
 ]
 
 [[package]]
+name = "otaru-closure"
+version = "0.3.0"
+dependencies = [
+ "otaru-engine",
+ "syn",
+]
+
+[[package]]
 name = "otaru-context"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "otaru-context-macros",
+ "otaru-protocol",
  "proc-macro2",
  "quote",
  "syn",
@@ -23,10 +34,14 @@ dependencies = [
 
 [[package]]
 name = "otaru-context-dsl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "otaru-context",
+ "otaru-engine",
  "otaru-protocol",
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]
@@ -34,14 +49,15 @@ name = "otaru-context-facade-fixture"
 version = "0.0.0"
 dependencies = [
  "otaru",
- "otaru-context-standalone-macros",
  "otaru-example-context-keys",
+ "otaru-example-macros",
 ]
 
 [[package]]
 name = "otaru-context-macros"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "otaru-engine",
  "proc-macro2",
  "quote",
  "syn",
@@ -52,8 +68,8 @@ name = "otaru-context-renamed-facade-fixture"
 version = "0.0.0"
 dependencies = [
  "otaru",
- "otaru-context-standalone-macros",
  "otaru-example-context-keys",
+ "otaru-example-macros",
 ]
 
 [[package]]
@@ -61,8 +77,10 @@ name = "otaru-context-standalone"
 version = "0.0.0"
 dependencies = [
  "otaru-context",
+ "otaru-context-facade-fixture",
  "otaru-context-standalone-macros",
  "otaru-example-context-keys",
+ "otaru-example-macros",
 ]
 
 [[package]]
@@ -70,9 +88,18 @@ name = "otaru-context-standalone-macros"
 version = "0.0.0"
 dependencies = [
  "otaru-context",
- "otaru-example-context-keys",
+ "otaru-context-facade-fixture",
  "proc-macro2",
  "quote",
+]
+
+[[package]]
+name = "otaru-engine"
+version = "0.3.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]
@@ -83,8 +110,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "otaru-example-macros"
+version = "0.0.0"
+dependencies = [
+ "otaru",
+ "otaru-context",
+ "otaru-example-context-keys",
+ "syn",
+]
+
+[[package]]
 name = "otaru-protocol"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "proc-macro2"

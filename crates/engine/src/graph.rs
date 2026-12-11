@@ -1,6 +1,8 @@
 use std::{
+    any::Any,
     cell::OnceCell,
     collections::BTreeSet,
+    rc::Rc,
     sync::atomic::{
         AtomicUsize,
         Ordering,
@@ -63,6 +65,24 @@ impl<P: PrefixPlugin> RegisteredPrefix for P {
     }
 }
 
+pub(crate) trait RegisteredSuffix {
+    fn parse(&self, input: ParseStream<'_>, cx: &ParseContext<'_>) -> Result<Option<Rc<dyn Any>>>;
+    fn lower(&self, left: Expr, right: &dyn Any, cx: &ParseContext<'_>) -> Result<Expr>;
+}
+
+impl<P: SuffixPlugin> RegisteredSuffix for P {
+    fn parse(&self, input: ParseStream<'_>, cx: &ParseContext<'_>) -> Result<Option<Rc<dyn Any>>> {
+        Ok(SuffixPlugin::parse(self, input, cx)?.map(|value| Rc::new(value) as Rc<dyn Any>))
+    }
+
+    fn lower(&self, left: Expr, right: &dyn Any, cx: &ParseContext<'_>) -> Result<Expr> {
+        let right = right
+            .downcast_ref::<P::Parsed>()
+            .expect("a registration owns its parsed data");
+        SuffixPlugin::lower(self, left, right.clone(), cx)
+    }
+}
+
 pub(crate) enum Extension {
     Prefix {
         owner: usize,
@@ -71,7 +91,7 @@ pub(crate) enum Extension {
     },
     Suffix {
         keyword: &'static str,
-        plugin: Box<dyn SuffixPlugin>,
+        plugin: Box<dyn RegisteredSuffix>,
     },
     Transform(Box<dyn ExprTransformPlugin>),
 }
@@ -238,6 +258,13 @@ impl PluginGraph {
                 plugin,
                 ..
             } if *actual == owner => Some(plugin.as_ref()),
+            _ => None,
+        }
+    }
+
+    pub fn suffix(&self, id: usize) -> Option<&dyn RegisteredSuffix> {
+        match self.entries.get(id)?.as_ref()? {
+            Extension::Suffix { plugin, .. } => Some(plugin.as_ref()),
             _ => None,
         }
     }

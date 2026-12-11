@@ -1,30 +1,36 @@
+use std::time::Duration;
+
+#[cfg(test)]
+use otaru_context::context;
+use otaru_context::context_attr;
 use otaru_example_context_keys::Scale;
 use otaru_example_macros::{
     Scale,
-    contextual,
-    view,
+    custom_dsl,
 };
 
 mod delays {
     use super::{
         Scale,
-        contextual,
+        context_attr,
+        custom_dsl,
     };
     use std::time::Duration;
 
-    #[contextual(context(Scale))]
+    #[context_attr(Scale)]
     pub fn scaled(delay: Duration) -> Duration {
-        view! { delay * #Scale }
+        custom_dsl! { delay * #Scale }
     }
 }
 
 fn main() {
-    let (default, overridden, restored) = view!(context { Scale: 2 }, {
-        let default = call delays::scaled(seconds 3);
+    let delay = Duration::from_secs(3);
+    let (default, overridden, restored) = custom_dsl!(context { Scale: 2 }, {
+        let default = call delays::scaled(delay);
         let overridden = with_context { Scale: 4 } {
-            call delays::scaled(seconds 3)
+            call delays::scaled(delay)
         };
-        let restored = call delays::scaled(seconds 3);
+        let restored = call delays::scaled(delay);
         (default, overridden, restored)
     });
 
@@ -41,11 +47,15 @@ fn main() {
 }
 
 #[test]
-fn ordinary_rust_reads_a_typed_key() {
-    #[contextual(context(Scale))]
+fn rust_and_dsl_calls_use_the_same_context_schema() {
+    #[context_attr(Scale)]
     fn scaled(value: u32) -> u32 {
-        value * otaru_context::context!(Scale)
+        value * context!(Scale)
     }
 
     assert_eq!(scaled(3, 2), 6);
+    let result = custom_dsl!(context { Scale: 2 }, {
+        call scaled(3)
+    });
+    assert_eq!(result, 6);
 }

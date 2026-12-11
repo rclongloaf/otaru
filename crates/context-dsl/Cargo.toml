@@ -9,7 +9,7 @@ publish.workspace = true
 description = "Context syntax, calls and capture analysis for Otaru DSLs"
 
 [features]
-compiler = ["otaru-context/key-macros", "dep:otaru-engine", "dep:proc-macro2", "dep:quote", "dep:syn"]
+compiler = ["dep:otaru-engine", "dep:proc-macro2", "dep:quote", "dep:syn"]
 support = ["otaru-context/support", "dep:otaru-protocol"]
 
 [dependencies]

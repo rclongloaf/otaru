@@ -12,21 +12,19 @@ cargo run --manifest-path examples/Cargo.toml --bin typed_context
 
 It prints `ru: 6 s, ru: 12 s, ru: 6 s`. The middle call uses a local override. The caller can import `Scale` under an alias and pass it to the other dialect.
 
-1. Define the marker and its binding in a [shared Rust crate](../../examples/context-keys/src/lib.rs). For example, `type Binding = Shared<str>` gives the key a shared string reference.
-2. Export a companion for each key with `otaru_context::declare_key_macros!`. The companion uses the binding declared by the key.
-3. [Install the extension](../../examples/macros/src/lib.rs) in the engine factory. Export a dialect-specific attribute and block with `declare_macros!`, specifying `schema_resolver` and `macro_crate`.
+Declare the type with `#[context_key]` in a library and the companion with `declare_context_key!` in a proc-macro crate. For example, `#[context_key(Shared<str>)] pub enum Locale {}` supplies a shared string reference. Import both in the caller, or re-export them from the same module. [Declare a key](../context/README.md#declare-a-key)
 
-The attribute accepts `context(Localized + Scale)` and resolves each term through its companion. Define a reusable set with `context_set!(Localized = Locale)`, or compose sets by writing `context_set!(Screen = Localized + Scale)`. An import such as `use keys::Locale as Language` can alias the key and its companion together. `Screen + Language` keeps the first occurrence of each marker and appends exactly one ordinary Rust parameter per marker. Use `context()` to declare an empty schema. Contextual callback parameters also use an explicit schema.
+`#[context_attr(Localized + Scale)]` resolves each term through its companion. Define a reusable set with `context_set!(Localized = Locale)`, or compose sets by writing `context_set!(Screen = Localized + Scale)`. An import such as `use keys::Locale as Language` can alias the key and its companion together. `Screen + Language` keeps the first occurrence of each marker and appends exactly one ordinary Rust parameter per marker. Use `#[context_attr()]` to declare an empty function schema. A callback parameter such as `#[context_attr(Scale)] body: impl FnOnce()` declares a separate schema and receives active values at `body()`. DSL `call` reads this schema to expand an inline closure supplied by the caller.
 
-`#Key`, `with_context` and standalone block headers resolve key companions as Rust macro paths. An import such as `use keys::Locale as Language` lets `view!(context { Language: "en" }, { #keys::Locale })` read the initial value. Inside a DSL block, `with_context { keys::Locale: "fr" } { #Language }` reads the override. The standalone header resolves paths and evaluates its initializers in the caller's scope. Each binding list accepts a key once, including when several paths refer to it.
+`#Key`, `with_context` and standalone block headers resolve key companions as Rust macro paths. An import such as `use keys::Locale as Language` lets `custom_dsl!(context { Language: "en" }, { #keys::Locale })` read the initial value. Inside a DSL block, `with_context { keys::Locale: "fr" } { #Language }` reads the override. The standalone header opens the first context and evaluates its initializers in the caller’s Rust scope. Inside an active context, omit the header and apply overrides with `with_context`. Each binding list accepts a key once, including when several paths refer to it.
 
-A cross-dialect call looks up each declared key in the active context. A missing binding produces a compilation error. Numeric transport tokens belong to the compiler build. Editor integrations can obtain keyword positions from `compiler::dialect_metadata(&engine)` and query a function companion for its schema.
+A cross-dialect call looks up each declared key in the active context. A missing binding produces a compilation error. Public keys supply the same identity to the compiler plugin and to the caller's companion macro. Editor integrations can obtain keyword positions from `compiler::dialect_metadata(&engine)` and query a function companion for its schema.
 
 Use paths to publicly re-exported keys or sets in the schemas of contextual callbacks called from other crates. A path starting with `crate::` resolves in the crate that defines the contextual function.
 
 ## Context and calls
 
-In an attributed function, use the block macro by its bare name or absolute facade path to inherit the function's context. Use ordinary Rust blocks within that DSL block. Rust resolves relative qualified macro paths with its usual rules.
+Import the block macro or use a qualified path. A block inside a function with `#[context_attr]` inherits the function's context. Use ordinary Rust blocks within that DSL block.
 
 The expressions in a `with_context` binding list use the surrounding context. The body and its calls use the overridden bindings for the listed keys.
 

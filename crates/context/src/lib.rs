@@ -2,6 +2,19 @@
 #![forbid(unsafe_code)]
 
 mod binding;
+mod identity;
+#[cfg(feature = "key-macros")]
+mod typed_keys;
+
+#[cfg(feature = "key-macros")]
+#[doc(hidden)]
+pub use typed_keys::{
+    __otaru_check_key_name,
+    __otaru_expand_declared_key,
+};
+
+#[doc(hidden)]
+pub use identity::WireId;
 
 #[doc(hidden)]
 pub use binding::{
@@ -18,6 +31,11 @@ pub use binding::{
 /// A nominal context key and the binding that supplies its value.
 pub trait ContextKey: 'static {
     type Binding: ContextBinding;
+
+    #[doc(hidden)]
+    const __OTARU_KEY_NAME: &'static str;
+    #[doc(hidden)]
+    const __OTARU_KEY_DESCRIPTION: &'static str;
 }
 
 /// The value that a context key supplies for a borrow.
@@ -27,11 +45,11 @@ pub type ContextValue<'ctx, K> = <<K as ContextKey>::Binding as ContextBinding>:
 pub type ContextTarget<K> = <<K as ContextKey>::Binding as ContextReference>::Target;
 
 #[doc(hidden)]
-pub trait ContextSchemaKey<const ID: u64> {
+pub trait ContextSchemaKey<const ID: u128> {
     type Key: ContextKey;
 }
 
-impl<K: ContextKey, const ID: u64> ContextSchemaKey<ID> for K {
+impl<K: ContextKey, const ID: u128> ContextSchemaKey<ID> for K {
     type Key = K;
 }
 
@@ -62,46 +80,28 @@ pub fn __otaru_restore<K: ContextSnapshot>(
 #[cfg(feature = "support")]
 mod support;
 #[cfg(feature = "support")]
-pub use otaru_context_macros::context as context_attr;
-#[cfg(feature = "support")]
 #[doc(hidden)]
 pub use otaru_context_macros::{
     __otaru_capture_records,
     __otaru_contains_key,
     __otaru_context_for_facade,
+    __otaru_context_key_for_facade,
     __otaru_define_context_set,
+    __otaru_expand_call,
+    __otaru_expand_context_host,
     __otaru_expand_context_scope,
+    __otaru_expand_key,
     __otaru_install_context,
     __otaru_merge_records,
     __otaru_read_by_id,
     __otaru_resume_context,
 };
+#[cfg(feature = "support")]
+pub use otaru_context_macros::{
+    context_attr,
+    context_key,
+};
 
-#[cfg(feature = "key-macros")]
-mod identity;
-#[cfg(feature = "key-macros")]
+#[cfg(feature = "support")]
 #[doc(hidden)]
-pub use identity::WireId;
-#[cfg(feature = "key-macros")]
-mod typed_keys;
-#[cfg(feature = "key-macros")]
-#[doc(hidden)]
-pub use typed_keys::expand_context_key;
-
-/// Export schema companion macros for Rust marker types.
-
-#[cfg(feature = "key-macros")]
-#[macro_export]
-macro_rules! declare_key_macros {
-    ($($name:ident = $key:ty),+ $(,)?) => {
-        $(
-            #[allow(non_snake_case)]
-            #[proc_macro]
-            pub fn $name(input: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream {
-                $crate::expand_context_key::<$key>(input.into())
-                    .unwrap_or_else(|error| error.into_compile_error())
-                    .into()
-            }
-        )+
-    };
-}
+pub use otaru_protocol as __protocol;

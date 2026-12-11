@@ -1,11 +1,7 @@
+otaru_context::declare_context_key!(otaru_context_facade_fixture::Scale);
+
 use proc_macro::TokenStream;
 use quote::quote;
-
-otaru_context::declare_key_macros!(
-    Scale = otaru_example_context_keys::Scale,
-    Locale = otaru_example_context_keys::Locale,
-    Offset = otaru_example_context_keys::Offset,
-);
 
 #[proc_macro]
 pub fn inherited(input: TokenStream) -> TokenStream {

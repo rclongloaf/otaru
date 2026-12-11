@@ -288,6 +288,8 @@ fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
 
     struct Suffix(&'static str);
     impl crate::SuffixPlugin for Suffix {
+        type Parsed = ();
+
         fn keyword(&self) -> &'static str {
             self.0
         }
@@ -296,8 +298,17 @@ fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
             &self,
             _: syn::parse::ParseStream<'_>,
             _: &crate::ParseContext<'_>,
-        ) -> syn::Result<Option<syn::Expr>> {
+        ) -> syn::Result<Option<()>> {
             Ok(None)
+        }
+
+        fn lower(
+            &self,
+            _: syn::Expr,
+            (): (),
+            _: &crate::ParseContext<'_>,
+        ) -> syn::Result<syn::Expr> {
+            unreachable!()
         }
     }
 
@@ -345,6 +356,8 @@ fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
 fn callback_boundary_checks_suffix_arguments_in_their_rust_scope() {
     struct Argument;
     impl crate::SuffixPlugin for Argument {
+        type Parsed = syn::Expr;
+
         fn keyword(&self) -> &'static str {
             "argument"
         }
@@ -355,7 +368,16 @@ fn callback_boundary_checks_suffix_arguments_in_their_rust_scope() {
             cx: &crate::ParseContext<'_>,
         ) -> syn::Result<Option<syn::Expr>> {
             let tokens = cx.normalize_parenthesized(input)?;
-            syn::parse2(tokens).map(Some)
+            cx.rewrite_expression(syn::parse2(tokens)?).map(Some)
+        }
+
+        fn lower(
+            &self,
+            left: syn::Expr,
+            right: syn::Expr,
+            cx: &crate::ParseContext<'_>,
+        ) -> syn::Result<syn::Expr> {
+            cx.append_call_argument(left, right)
         }
     }
 
@@ -377,6 +399,64 @@ fn callback_boundary_checks_suffix_arguments_in_their_rust_scope() {
         if let Err(error) = result {
             assert!(error.to_string().contains("generated callback boundary"));
         }
+    }
+}
+
+#[test]
+fn suffixes_rewrite_operands_at_postfix_precedence() {
+    struct Rewrite(&'static str);
+
+    impl crate::SuffixPlugin for Rewrite {
+        type Parsed = syn::LitInt;
+
+        fn keyword(&self) -> &'static str {
+            self.0
+        }
+
+        fn parse(
+            &self,
+            input: syn::parse::ParseStream<'_>,
+            _: &crate::ParseContext<'_>,
+        ) -> syn::Result<Option<Self::Parsed>> {
+            input.parse().map(Some)
+        }
+
+        fn lower(
+            &self,
+            left: syn::Expr,
+            right: Self::Parsed,
+            _: &crate::ParseContext<'_>,
+        ) -> syn::Result<syn::Expr> {
+            if self.0 == "plus" {
+                Ok(parse_quote!(#left + #right))
+            } else {
+                Ok(parse_quote!(wrapper(#left, #right)))
+            }
+        }
+    }
+
+    let mut engine = Engine::new(parse_quote!(::custom_protocol));
+    engine.register_suffix(Rewrite("wrap")).unwrap();
+    engine.register_suffix(Rewrite("plus")).unwrap();
+    let ordinary: proc_macro2::TokenStream = "fn wrap() {} wrap()".parse().unwrap();
+    for (input, expected) in [
+        (quote!(a + b wrap 1), quote!(a + wrapper(b, 1))),
+        (quote!((a + b) wrap 1), quote!(wrapper((a + b), 1))),
+        (quote!(a wrap 1 wrap 2), quote!(wrapper(wrapper(a, 1), 2))),
+        (quote!(f(x).field wrap 1), quote!(wrapper(f(x).field, 1))),
+        (quote!(call!() wrap 1), quote!(wrapper(call!(), 1))),
+        (quote!([x][0] wrap 1), quote!(wrapper([x][0], 1))),
+        (quote!(value.wrap(1) + wrap), quote!(value.wrap(1) + wrap)),
+        (quote!(({ a }) wrap 1), quote!(wrapper(({ a }), 1))),
+        (quote!(a * b plus 1), quote!(a * (b + 1))),
+        (ordinary.clone(), ordinary),
+    ] {
+        let block = engine
+            .parse_block(input.clone())
+            .unwrap_or_else(|error| panic!("{input}: {error}"))
+            .block;
+        let expected = quote!({ #expected });
+        assert_eq!(quote!(#block).to_string(), expected.to_string(), "{input}");
     }
 }
 

@@ -6,4 +6,4 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
-otaru-context = { path = "../../crates/context", default-features = false }
+otaru-context = { path = "../../crates/context", features = ["support"] }

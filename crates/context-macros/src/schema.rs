@@ -1,15 +1,12 @@
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     sync::atomic::{
         AtomicUsize,
         Ordering,
     },
 };
 
-use proc_macro2::{
-    Group,
-    TokenStream,
-};
+use proc_macro2::TokenStream;
 use quote::{
     format_ident,
     quote,
@@ -17,7 +14,6 @@ use quote::{
 use syn::{
     Error,
     Ident,
-    LitInt,
     Path,
     Result,
     Visibility,
@@ -30,32 +26,78 @@ use syn::{
     },
 };
 
+use crate::{
+    key::{
+        KeyId,
+        verdict,
+    },
+    scoped,
+};
+
 pub(crate) struct Key {
     pub(crate) path: Path,
-    pub(crate) id: LitInt,
+    pub(crate) id: KeyId,
+    aliases: Vec<Path>,
     pub(crate) layout: Ident,
 }
 
 impl Key {
     pub(crate) fn marker(&self, support: &TokenStream) -> TokenStream {
         let Self { path, id, .. } = self;
-        quote!(<#path as #support::ContextSchemaKey<#id>>::Key)
+        let fingerprint = &id.fingerprint;
+        quote!(<#path as #support::ContextSchemaKey<#fingerprint>>::Key)
+    }
+
+    pub(crate) fn alias_checks(&self, support: &TokenStream) -> TokenStream {
+        let marker = self.marker(support);
+        let id = &self.id.fingerprint;
+        let aliases = &self.aliases;
+        quote! {
+            #(
+                let _: ::core::marker::PhantomData<fn() -> #marker> =
+                    ::core::marker::PhantomData::<fn() -> <#aliases as #support::ContextSchemaKey<#id>>::Key>;
+            )*
+        }
+    }
+
+    pub(crate) fn value_type(&self, support: &TokenStream) -> syn::Type {
+        let marker = self.marker(support);
+        match self.layout.to_string().as_str() {
+            "shared" => syn::parse_quote!(&#support::ContextTarget<#marker>),
+            "mutable" => syn::parse_quote!(&mut #support::ContextTarget<#marker>),
+            _ => syn::parse_quote!(#support::ContextValue<'_, #marker>),
+        }
     }
 }
 
 pub(crate) fn keys(input: ParseStream<'_>) -> Result<Vec<Key>> {
     let list;
     bracketed!(list in input);
-    let mut keys = Vec::new();
-    let mut seen = HashSet::new();
+    let mut keys: Vec<Key> = Vec::new();
+    let mut seen: HashMap<u128, usize> = HashMap::new();
     while !list.is_empty() {
         let key;
         parenthesized!(key in list);
         let path = bracket(&key)?;
-        let id: LitInt = key.parse()?;
+        let id: KeyId = key.parse()?;
         let layout = key.parse()?;
-        if seen.insert(id.base10_parse::<u64>()?) {
-            keys.push(Key { path, id, layout });
+        let number = id.number()?;
+        if let Some(&index) = seen.get(&number) {
+            let first = &mut keys[index];
+            first
+                .id
+                .clone()
+                .with_path(&first.path)
+                .matches(&id.with_path(&path))?;
+            first.aliases.push(path);
+        } else {
+            seen.insert(number, keys.len());
+            keys.push(Key {
+                path,
+                id,
+                layout,
+                aliases: Vec::new(),
+            });
         }
     }
     Ok(keys)
@@ -75,7 +117,7 @@ pub(crate) fn define_set(input: TokenStream) -> Result<TokenStream> {
             let module = format_ident!("__otaru_context_set_{}", name.unraw());
             let companion = set_companion(&name, &visibility, &keys);
             let members = keys.iter().map(|key| {
-                let id = &key.id;
+                let id = &key.id.fingerprint;
                 let marker = key.marker(&support);
                 quote! {
                     impl #support::ContextSchemaKey<#id> for #name {
@@ -83,7 +125,9 @@ pub(crate) fn define_set(input: TokenStream) -> Result<TokenStream> {
                     }
                 }
             });
+            let checks = keys.iter().map(|key| key.alias_checks(&support));
             Ok(quote! {
+                const _: () = { #(#checks)* };
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
                 mod #module {
@@ -121,13 +165,7 @@ fn set_companion(name: &Ident, visibility: &Visibility, keys: &[Key]) -> TokenSt
             (@context_keys v2 then [$($next:tt)+] state $state:tt) => {
                 $($next)+! { state $state answer [#(#ids)*] }
             };
-            (@bind_key $($input:tt)*) => {
-                ::core::compile_error!("expected a context key, found a context set")
-            };
-            (@matches_key $($input:tt)*) => {
-                ::core::compile_error!("expected a context key, found a context set")
-            };
-            (@read_current $($input:tt)*) => {
+            (expand $expand:tt $($input:tt)*) => {
                 ::core::compile_error!("expected a context key, found a context set")
             };
         }
@@ -139,32 +177,25 @@ pub(crate) fn read_argument(input: TokenStream) -> Result<TokenStream> {
     Parser::parse2(
         |input: ParseStream<'_>| {
             word(input, "context")?;
-            let context;
-            bracketed!(context in input);
+            let context = scoped::records(input)?;
             word(input, "key")?;
-            let id: LitInt = input.parse()?;
-            let id = id.base10_parse::<u64>()?;
+            let id: KeyId = input.parse()?;
             word(input, "name")?;
             let name: Path = bracket(input)?;
-
-            while !context.is_empty() {
-                let binding: Group = context.parse()?;
-                let argument = Parser::parse2(
-                    |binding: ParseStream<'_>| {
-                        let matches = is_key(binding.parse()?, id)?;
-                        let local: TokenStream = bracket(binding)?;
-                        binding.parse::<TokenStream>()?;
-                        Ok(matches.then(|| quote!(#local)))
-                    },
-                    binding.stream(),
-                )?;
-                if let Some(argument) = argument {
-                    context.parse::<TokenStream>()?;
-                    return Ok(argument);
+            let id = id.with_path(&name);
+            let site: TokenStream = if input.is_empty() {
+                quote!(#name)
+            } else {
+                word(input, "at")?;
+                bracket(input)?
+            };
+            for record in context {
+                if id.matches(&record.id)? {
+                    return Ok(record.local.stream());
                 }
             }
             Err(Error::new_spanned(
-                &name,
+                site,
                 format!("missing context key {}", label(&name)),
             ))
         },
@@ -176,20 +207,19 @@ pub(crate) fn contains_key(input: TokenStream) -> Result<TokenStream> {
     Parser::parse2(
         |input: ParseStream<'_>| {
             word(input, "key")?;
-            let id: LitInt = input.parse()?;
-            let id = id.base10_parse::<u64>()?;
+            let id: KeyId = input.parse()?;
             word(input, "keys")?;
             let keys;
             bracketed!(keys in input);
             let mut found = false;
             while !keys.is_empty() {
-                found |= is_key(keys.parse()?, id)?;
+                found |= id.matches(&keys.parse()?)?;
             }
             word(input, "then")?;
             let next: TokenStream = bracket(input)?;
             word(input, "state")?;
             let state: proc_macro2::TokenTree = input.parse()?;
-            let result = if found { quote!(yes) } else { quote!(no) };
+            let result = verdict(found);
             Ok(quote!(#next! { result #result state #state }))
         },
         input,
@@ -198,10 +228,6 @@ pub(crate) fn contains_key(input: TokenStream) -> Result<TokenStream> {
 
 fn label(path: &Path) -> String {
     quote!(#path).to_string().replace(' ', "")
-}
-
-fn is_key(literal: LitInt, id: u64) -> Result<bool> {
-    Ok(literal.base10_parse::<u64>()? == id)
 }
 
 pub(crate) fn bracket<T: syn::parse::Parse>(input: ParseStream<'_>) -> Result<T> {

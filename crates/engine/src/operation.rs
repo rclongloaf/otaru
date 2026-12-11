@@ -10,16 +10,19 @@ use std::{
 use syn::{
     Block,
     Expr,
+    ExprCall,
     Pat,
 };
 
 /// A Rust fragment of an operation and the bindings introduced for it.
+#[derive(Clone)]
 pub struct Fragment {
     pub syntax: FragmentSyntax,
     pub bindings: Vec<Pat>,
     pub callback: bool,
 }
 
+#[derive(Clone)]
 pub enum FragmentSyntax {
     Expression(Expr),
     Block(Block),
@@ -84,18 +87,47 @@ impl<T: 'static> Operation<T> {
         OperationInfo {
             data: Box::new(self.data),
             fragments: self.fragments,
-            metadata: self.metadata,
+            metadata: Rc::new(self.metadata),
         }
+    }
+}
+
+struct CallArguments;
+
+impl Operation<ExprCall> {
+    /// Build an operation that accepts arguments appended by suffix plugins.
+    pub fn call(call: ExprCall) -> Self {
+        let arguments = call
+            .args
+            .iter()
+            .map(Fragment::expression)
+            .collect::<Vec<_>>();
+        Self::new(call)
+            .with_fragments(arguments)
+            .annotate(CallArguments)
     }
 }
 
 pub struct OperationInfo {
     data: Box<dyn Any>,
     fragments: Vec<Fragment>,
-    metadata: HashMap<TypeId, Box<dyn Any>>,
+    metadata: Rc<HashMap<TypeId, Box<dyn Any>>>,
 }
 
 impl OperationInfo {
+    pub(crate) fn append_call_argument(&self, argument: Expr) -> Option<Self> {
+        self.annotation::<CallArguments>()?;
+        let mut call = self.data::<ExprCall>()?.clone();
+        let mut fragments = self.fragments.clone();
+        fragments.push(Fragment::expression(&argument));
+        call.args.push(argument);
+        Some(Self {
+            data: Box::new(call),
+            fragments,
+            metadata: Rc::clone(&self.metadata),
+        })
+    }
+
     pub fn data<T: 'static>(&self) -> Option<&T> {
         self.data.downcast_ref()
     }

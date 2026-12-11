@@ -3,6 +3,8 @@ members = ["facade", "macros", "renamed-facade"]
 resolver = "3"
 
 [workspace.dependencies]
+otaru-example-macros = { path = "../../../../../examples/macros" }
+otaru-context-facade-fixture = { path = "facade" }
 otaru-context-standalone-macros = { path = "macros" }
 otaru-example-context-keys = { path = "../../../../../examples/context-keys" }
 
@@ -16,3 +18,5 @@ publish = false
 otaru-context = { path = "../../.." }
 otaru-context-standalone-macros.workspace = true
 otaru-example-context-keys.workspace = true
+otaru-example-macros.workspace = true
+otaru-context-facade-fixture.workspace = true

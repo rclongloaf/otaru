@@ -1,3 +1,4 @@
+use otaru_context::WireId;
 use otaru_engine::{
     CompileContext,
     Engine,
@@ -10,7 +11,6 @@ use otaru_engine::{
 };
 use proc_macro2::TokenStream;
 use quote::quote;
-use std::any::TypeId;
 use syn::ext::IdentExt;
 use syn::{
     Attribute,
@@ -37,6 +37,7 @@ pub(crate) mod syntax;
 use callbacks::callback_for;
 pub(crate) use callbacks::{
     Callback,
+    CallbackKey,
     Callbacks,
 };
 pub use syntax::{
@@ -45,20 +46,6 @@ pub use syntax::{
     add_block_macro_facade,
     dialect_metadata,
 };
-
-#[derive(Clone)]
-pub(crate) struct SchemaKey {
-    pub(crate) term: Path,
-    pub(crate) id: syn::LitInt,
-    pub(crate) ty: syn::Type,
-}
-
-impl SchemaKey {
-    pub(crate) fn marker(&self, support: TokenStream, term: TokenStream) -> TokenStream {
-        let id = &self.id;
-        quote!(<#term as #support::ContextSchemaKey<#id>>::Key)
-    }
-}
 
 /// Context queries used by compiler plugins that opt into the extension.
 pub trait ContextCompile {
@@ -82,8 +69,8 @@ pub(super) enum ContextUse {
 /// [`Operation::annotate`] when returning the parsed operation.
 #[derive(Default)]
 pub struct ContextEffects {
-    reads: Vec<TypeId>,
-    rebindings: Vec<(usize, TypeId)>,
+    reads: Vec<WireId>,
+    rebindings: Vec<(usize, WireId)>,
 }
 
 impl ContextEffects {
@@ -93,7 +80,7 @@ impl ContextEffects {
 
     /// The operation itself reads the enclosing binding of `K`.
     pub fn reads<K: otaru_context::ContextKey>(mut self) -> Self {
-        self.reads.push(TypeId::of::<K>());
+        self.reads.push(WireId::of::<K>());
         self
     }
 
@@ -102,19 +89,20 @@ impl ContextEffects {
     /// The index is zero-based in the order passed to
     /// [`Operation::with_fragments`]. Sibling fragments use the enclosing binding.
     pub fn rebinds_in<K: otaru_context::ContextKey>(mut self, fragment: usize) -> Self {
-        self.rebindings.push((fragment, TypeId::of::<K>()));
+        self.rebindings.push((fragment, WireId::of::<K>()));
         self
     }
 
     /// Like [`Self::rebinds_in`], for a key chosen when the plugin is installed.
     pub fn rebinds_key_in(mut self, fragment: usize, key: &ContextKeyRef) -> Self {
-        self.rebindings.push((fragment, key.type_id()));
+        self.rebindings.push((fragment, key.id()));
         self
     }
 }
 
 #[derive(Clone)]
 struct Overlay {
+    current: Ident,
     bindings: Vec<(Path, Expr)>,
     body: Block,
 }
@@ -129,7 +117,7 @@ pub(crate) fn prepare_bindings(
 }
 
 /// Prepare a predicate to evaluate for each active context binding.
-pub fn capture_plan(cx: &CompileContext<'_>, block: &Block, excluded: &[TypeId]) -> TokenStream {
+pub fn capture_plan(cx: &CompileContext<'_>, block: &Block, excluded: &[WireId]) -> TokenStream {
     effects::capture_plan(cx, block, excluded)
 }
 
@@ -222,13 +210,8 @@ impl PrefixPlugin for ContextCall {
             ));
         }
         let args = cx.call_arguments(input)?;
-        let fragments = args.iter().map(Fragment::expression).collect::<Vec<_>>();
         let call = parse_quote!(#path(#args));
-        Ok(Some(
-            Operation::new(call)
-                .with_fragments(fragments)
-                .annotate(ContextUse::Call),
-        ))
+        Ok(Some(Operation::call(call).annotate(ContextUse::Call)))
     }
 
     fn lower(&self, call: syn::ExprCall, cx: &mut CompileContext) -> Result<Expr> {
@@ -297,13 +280,15 @@ impl PrefixPlugin for WithContext {
         if !input.peek(syn::token::Brace) {
             return Ok(None);
         }
+        let span = cx.prefix_span().unwrap_or_else(|| input.span());
+        let current = Ident::new("__otaru_current_context", span);
         let values = cx.normalize_braced(input)?;
         let bindings = (|values: ParseStream| {
             let mut bindings = Vec::new();
             while !values.is_empty() {
                 let key = values.call(Path::parse_mod_style)?;
                 values.parse::<Token![:]>()?;
-                bindings.push((key, values.parse::<Expr>()?));
+                bindings.push((key, cx.rewrite_expression(values.parse()?)?));
                 if !values.is_empty() {
                     values.parse::<Token![,]>()?;
                 }
@@ -318,9 +303,13 @@ impl PrefixPlugin for WithContext {
             .chain(std::iter::once(Fragment::block(&body)))
             .collect::<Vec<_>>();
         Ok(Some(
-            Operation::new(Overlay { bindings, body })
-                .with_fragments(fragments)
-                .annotate(ContextUse::Overlay),
+            Operation::new(Overlay {
+                current,
+                bindings,
+                body,
+            })
+            .with_fragments(fragments)
+            .annotate(ContextUse::Overlay),
         ))
     }
 
@@ -334,11 +323,10 @@ impl PrefixPlugin for WithContext {
         }
         let bindings = prepare_bindings(planned);
         let body = cx.block_plan(operation.body)?;
+        let current = operation.current;
         cx.emit(
             &parse_quote!(#facade::__otaru_overlay_paths),
-            quote!(
-                bindings #bindings body #body
-            ),
+            quote!(current #current bindings #bindings body #body),
         )
     }
 }

@@ -11,9 +11,10 @@ description = "Typed lexical context bindings for Rust"
 [features]
 default = ["support"]
 key-macros = ["dep:proc-macro2", "dep:quote", "dep:syn"]
-support = ["dep:otaru-context-macros"]
+support = ["dep:otaru-context-macros", "dep:otaru-protocol"]
 
 [dependencies]
+otaru-protocol = { workspace = true, optional = true }
 otaru-context-macros = { workspace = true, optional = true }
 proc-macro2 = { version = "1", optional = true }
 quote = { version = "1", optional = true }

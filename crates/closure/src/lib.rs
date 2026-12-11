@@ -23,6 +23,8 @@ pub fn install(engine: &mut Engine) -> Result<()> {
 struct With;
 
 impl SuffixPlugin for With {
+    type Parsed = Expr;
+
     fn keyword(&self) -> &'static str {
         "with"
     }
@@ -36,5 +38,9 @@ impl SuffixPlugin for With {
             return cx.closure(input).map(Expr::Closure).map(Some);
         }
         Ok(None)
+    }
+
+    fn lower(&self, left: Expr, right: Expr, cx: &ParseContext<'_>) -> Result<Expr> {
+        cx.append_call_argument(left, right)
     }
 }

@@ -1,13 +1,11 @@
+use super::syntax::wire_tokens;
 use std::{
-    any::TypeId,
+    borrow::Cow,
     collections::HashSet,
 };
 
 use otaru_context::WireId;
-use proc_macro2::{
-    Span,
-    TokenStream,
-};
+use proc_macro2::TokenStream;
 
 use quote::quote;
 use syn::{
@@ -69,8 +67,8 @@ impl ContextCompile for CompileContext<'_> {
         bound: &[Ident],
         attributes: &[Attribute],
     ) -> Predicate {
-        let id = WireId::from_type_id(key.type_id());
-        let literal = id.literal(Span::call_site());
+        let id = key.id();
+        let literal = wire_tokens(id);
         analyze(
             self,
             expr,
@@ -86,20 +84,19 @@ impl ContextCompile for CompileContext<'_> {
 pub(super) fn capture_plan(
     cx: &CompileContext<'_>,
     block: &Block,
-    excluded: &[TypeId],
+    excluded: &[WireId],
 ) -> TokenStream {
     let expr = Expr::Block(syn::ExprBlock {
         attrs: Vec::new(),
         label: None,
         block: block.clone(),
     });
-    let excluded: Vec<_> = excluded.iter().copied().map(WireId::from_type_id).collect();
     let test = analyze(
         cx,
         &expr,
         None,
         quote!([@ context_wire]),
-        &excluded,
+        excluded,
         &[],
         &[],
     );
@@ -107,7 +104,7 @@ pub(super) fn capture_plan(
         return quote!([]);
     }
     let test = test.prepare_with(cx, &mark_predicate);
-    let excluded = excluded.iter().map(|id| id.literal(Span::call_site()));
+    let excluded = excluded.iter().copied().map(wire_tokens);
     quote!([#test [#(#excluded)*]])
 }
 
@@ -331,15 +328,39 @@ impl Uses<'_, '_> {
         result.unwrap_or_else(|error: syn::Error| Predicate::error(error.into_compile_error()))
     }
 
-    fn matches_ids(&self, ids: impl IntoIterator<Item = WireId>) -> Predicate {
+    fn matches_ids<'a>(
+        &self,
+        ids: impl IntoIterator<Item = (u128, Cow<'a, str>, &'a str)>,
+    ) -> Predicate {
         if let Some(id) = self.id {
-            return Predicate::known(ids.into_iter().any(|other| other == id));
+            let expected = id.declaration();
+            let mut found = false;
+            for (fingerprint, declaration, description) in ids {
+                if fingerprint == id.fingerprint {
+                    if declaration != expected {
+                        let message = format!(
+                            "context key identifier collision between {} and {description}",
+                            id.description
+                        );
+                        return Predicate::error(quote!(::core::compile_error!(#message)));
+                    }
+                    found = true;
+                }
+            }
+            return Predicate::known(found);
         }
-        let mut allowed = ids
-            .into_iter()
-            .filter(|id| !self.excluded.contains(id))
-            .map(|id| id.literal(Span::call_site()))
-            .peekable();
+        let mut allowed =
+            ids.into_iter()
+                .filter(|(fingerprint, declaration, _)| {
+                    !self.excluded.iter().any(|id| {
+                        id.fingerprint == *fingerprint && id.declaration() == *declaration
+                    })
+                })
+                .map(|(fingerprint, declaration, description)| {
+                    let declaration = declaration.as_ref();
+                    quote!((#fingerprint #declaration #description))
+                })
+                .peekable();
         if allowed.peek().is_none() {
             return Predicate::known(false);
         }
@@ -504,12 +525,13 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
             && let Some(name) = path.path.get_ident()
             && let Some((callback, enabled)) = callback_for(self.compiler, name)
         {
-            let matches = self.matches_ids(
-                callback
-                    .schema
-                    .iter()
-                    .map(|key| WireId(key.id.base10_parse().expect("resolved wire ID"))),
-            );
+            let matches = self.matches_ids(callback.schema.iter().map(|key| {
+                (
+                    key.fingerprint,
+                    Cow::Borrowed(key.declaration.as_str()),
+                    key.description.as_str(),
+                )
+            }));
             let effect = if enabled.known_value() == Some(true) {
                 matches
             } else if let Some(matches) = matches.known_value() {
@@ -580,10 +602,6 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        if let Some(argument) = self.compiler.appended_argument(mac) {
-            self.visit_expr(&argument);
-            return;
-        }
         let Some(operation) = self.compiler.parsed_operation(mac) else {
             return;
         };
@@ -614,8 +632,14 @@ impl Uses<'_, '_> {
         let reads = self.matches_ids(
             effects
                 .into_iter()
-                .flat_map(|effects| effects.reads.iter().copied())
-                .map(WireId::from_type_id),
+                .flat_map(|effects| effects.reads.iter())
+                .map(|key| {
+                    (
+                        key.fingerprint,
+                        Cow::Owned(key.declaration()),
+                        key.description,
+                    )
+                }),
         );
         if reads.known_value() == Some(true) {
             self.uses.or(reads);
@@ -627,7 +651,13 @@ impl Uses<'_, '_> {
                     .into_iter()
                     .flat_map(|effects| &effects.rebindings)
                     .filter(|(fragment, _)| *fragment == index)
-                    .map(|&(_, key)| WireId::from_type_id(key)),
+                    .map(|(_, key)| {
+                        (
+                            key.fingerprint,
+                            Cow::Owned(key.declaration()),
+                            key.description,
+                        )
+                    }),
             );
             let mut names = Vec::new();
             for pattern in &fragment.bindings {

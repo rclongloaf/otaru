@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -18,12 +18,12 @@ repository = "https://github.com/rclongloaf/otaru"
 publish = ["crates-io"]
 
 [workspace.dependencies]
-otaru-closure = { path = "crates/closure", version = "0.2.0" }
-otaru-context = { path = "crates/context", version = "0.2.0", default-features = false }
-otaru-context-dsl = { path = "crates/context-dsl", version = "0.2.0" }
-otaru-context-macros = { path = "crates/context-macros", version = "0.2.0" }
-otaru-engine = { path = "crates/engine", version = "0.2.0" }
-otaru-protocol = { path = "crates/protocol", version = "0.2.0" }
+otaru-closure = { path = "crates/closure", version = "0.3.0" }
+otaru-context = { path = "crates/context", version = "0.3.0", default-features = false }
+otaru-context-dsl = { path = "crates/context-dsl", version = "0.3.0" }
+otaru-context-macros = { path = "crates/context-macros", version = "0.3.0" }
+otaru-engine = { path = "crates/engine", version = "0.3.0" }
+otaru-protocol = { path = "crates/protocol", version = "0.3.0" }
 
 [package]
 name = "otaru"
@@ -34,6 +34,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 description = "A toolkit for building extensible Rust DSLs"
+exclude = ["/.github", "/.gitignore", "/rustfmt.toml"]
 
 [features]
 default = ["compiler", "support"]

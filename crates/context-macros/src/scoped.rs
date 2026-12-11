@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{
     AtomicUsize,
     Ordering,
@@ -10,6 +11,7 @@ use proc_macro2::{
     TokenTree,
 };
 use quote::{
+    ToTokens,
     format_ident,
     quote,
 };
@@ -30,6 +32,7 @@ use syn::{
     },
 };
 
+use crate::key::KeyId;
 use crate::schema::{
     bracket,
     word,
@@ -43,6 +46,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
             if mode != "new" && mode != "merge" {
                 return Err(Error::new(mode.span(), "expected new or merge"));
             }
+            let current = Ident::new("__otaru_current_context", mode.span());
             word(input, "support")?;
             let support: TokenStream = bracket(input)?;
             word(input, "bindings")?;
@@ -71,7 +75,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
                 #support::__otaru_bind_paths! {
                     bindings [#(#entries)*] support [#support]
                     duplicate "duplicate context binding"
-                    then [#support::__otaru_rust_context_body] state { mode #mode body { #body } }
+                    then [#support::__otaru_rust_context_body] state { mode #mode current #current body { #body } }
                 }
             })
         },
@@ -97,7 +101,7 @@ pub(crate) fn install(input: TokenStream) -> Result<TokenStream> {
             while !bindings.is_empty() {
                 let record;
                 parenthesized!(record in bindings);
-                let id: syn::LitInt = record.parse()?;
+                let id: KeyId = record.parse()?;
                 let local: Group = record.parse()?;
                 // New typed bindings carry a type in brackets. Inherited
                 // bindings already carry the local witness in braces.
@@ -130,23 +134,58 @@ pub(crate) fn install(input: TokenStream) -> Result<TokenStream> {
     )
 }
 
-fn records(input: ParseStream<'_>) -> Result<Vec<(u64, Group)>> {
+pub(crate) struct Record {
+    pub(crate) id: KeyId,
+    pub(crate) local: Group,
+    marker: Group,
+}
+
+impl Record {
+    pub(crate) fn tokens(&self) -> TokenStream {
+        let Self { id, local, marker } = self;
+        quote!((#id #local #marker))
+    }
+
+    pub(crate) fn witness(&self) -> TokenStream {
+        let marker = self.marker.stream();
+        if self.marker.delimiter() == proc_macro2::Delimiter::Brace {
+            marker
+        } else {
+            quote!(::core::marker::PhantomData::<fn() -> #marker>)
+        }
+    }
+}
+
+pub(crate) fn records(input: ParseStream<'_>) -> Result<Vec<Record>> {
     let list;
     bracketed!(list in input);
     let mut records = Vec::new();
     while !list.is_empty() {
-        let group: Group = list.parse()?;
-        let id = Parser::parse2(
-            |tokens: ParseStream<'_>| {
-                let id = tokens.parse::<syn::LitInt>()?.base10_parse::<u64>()?;
-                tokens.parse::<TokenStream>()?;
-                Ok(id)
-            },
-            group.stream(),
-        )?;
-        records.push((id, group));
+        let record;
+        parenthesized!(record in list);
+        records.push(Record {
+            id: record.parse()?,
+            local: record.parse()?,
+            marker: record.parse()?,
+        });
     }
     Ok(records)
+}
+
+pub(crate) fn select_record(
+    input: ParseStream<'_>,
+    id: &KeyId,
+) -> Result<(Option<Record>, Vec<Record>)> {
+    let mut selected = None;
+    let mut kept = Vec::new();
+    for record in records(input)? {
+        if id.matches(&record.id)? {
+            selected = Some(record);
+        } else {
+            kept.push(record);
+        }
+    }
+    Ok((selected, kept))
 }
 
 pub(crate) fn merge(input: TokenStream) -> Result<TokenStream> {
@@ -162,14 +201,27 @@ pub(crate) fn merge(input: TokenStream) -> Result<TokenStream> {
             let args;
             braced!(args in input);
             let args: TokenStream = args.parse()?;
-            let ids: std::collections::BTreeSet<_> =
-                replacements.iter().map(|(id, _)| *id).collect();
-            let inherited = ambient.into_iter().filter(|(id, _)| !ids.contains(id));
-            let bindings = replacements
-                .into_iter()
-                .chain(inherited)
-                .map(|(_, record)| record);
-            Ok(quote!(#next! { context [#(#bindings)*] #args }))
+
+            let mut guards = Vec::new();
+            let mut bindings = replacements.iter().map(Record::tokens).collect::<Vec<_>>();
+            let indexed = replacements
+                .iter()
+                .map(|record| Ok((record.id.number()?, record)))
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            for record in ambient {
+                if let Some(replacement) = indexed.get(&record.id.number()?) {
+                    record.id.matches(&replacement.id)?;
+                    let old = record.witness();
+                    let new = replacement.witness();
+                    guards.push(quote!(let _ = if true { #old } else { #new };));
+                } else {
+                    bindings.push(record.tokens());
+                }
+            }
+            Ok(quote! {{
+                #(#guards)*
+                #next! { context [#(#bindings)*] #args }
+            }})
         },
         input,
     )
@@ -178,7 +230,7 @@ pub(crate) fn merge(input: TokenStream) -> Result<TokenStream> {
 pub(crate) fn capture(input: TokenStream) -> Result<TokenStream> {
     static NEXT_CHOICE: AtomicUsize = AtomicUsize::new(0);
 
-    fn instantiate(template: TokenStream, wire: u64, index: usize) -> TokenStream {
+    fn instantiate(template: TokenStream, wire: &KeyId, index: usize) -> TokenStream {
         template
             .into_iter()
             .map(|token| {
@@ -193,7 +245,11 @@ pub(crate) fn capture(input: TokenStream) -> Result<TokenStream> {
                         && let Some(TokenTree::Ident(kind)) = tokens.next()
                     {
                         if kind == "context_wire" && tokens.next().is_none() {
-                            return TokenTree::Literal(proc_macro2::Literal::u64_unsuffixed(wire));
+                            return wire
+                                .to_token_stream()
+                                .into_iter()
+                                .next()
+                                .expect("a key ID is a token group");
                         }
                         if kind == "predicate"
                             && let Some(TokenTree::Ident(name)) = tokens.next()
@@ -222,7 +278,7 @@ pub(crate) fn capture(input: TokenStream) -> Result<TokenStream> {
             bracketed!(ids in input);
             let mut excluded = Vec::new();
             while !ids.is_empty() {
-                excluded.push(ids.parse::<syn::LitInt>()?.base10_parse::<u64>()?);
+                excluded.push(ids.parse::<KeyId>()?);
             }
             word(input, "then")?;
             let next: TokenStream = bracket(input)?;
@@ -230,16 +286,20 @@ pub(crate) fn capture(input: TokenStream) -> Result<TokenStream> {
             let args;
             braced!(args in input);
             let args: TokenStream = args.parse()?;
-            let entries = ambient
-                .into_iter()
-                .filter(|(id, _)| !excluded.contains(id))
-                .map(|(id, record)| {
-                    let index = NEXT_CHOICE.fetch_add(1, Ordering::Relaxed);
-                    let choice =
-                        format_ident!("__otaru_capture_result_{index}", span = Span::mixed_site());
-                    let test = instantiate(plan.clone(), id, index);
-                    quote!((#choice #test #record))
-                });
+            let mut entries = Vec::new();
+            'records: for record in ambient {
+                for excluded in &excluded {
+                    if record.id.matches(excluded)? {
+                        continue 'records;
+                    }
+                }
+                let index = NEXT_CHOICE.fetch_add(1, Ordering::Relaxed);
+                let choice =
+                    format_ident!("__otaru_capture_result_{index}", span = Span::mixed_site());
+                let test = instantiate(plan.clone(), &record.id, index);
+                let record = record.tokens();
+                entries.push(quote!((#choice #test #record)));
+            }
             Ok(quote!(#next! { entries [#(#entries)*] #args }))
         },
         input,

@@ -6,11 +6,12 @@ use otaru_context_standalone::{
     scaling,
     spacing::Screen as Spacing,
 };
-use otaru_context_standalone_macros::{
+use otaru_example_context_keys::{
     Offset,
     Scale,
 };
-use otaru_example_context_keys::{
+
+use otaru_example_macros::{
     Offset,
     Scale,
 };

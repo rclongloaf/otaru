@@ -75,11 +75,13 @@ pub trait PrefixPlugin {
     fn lower(&self, operation: Self::Parsed, cx: &mut CompileContext<'_>) -> Result<Expr>;
 }
 
-/// An argument suffix attached to a Rust or contextual call.
-/// The resulting expression is appended in source order.
+/// A postfix extension to a Rust or DSL expression.
 pub trait SuffixPlugin {
+    type Parsed: Clone + 'static;
     fn keyword(&self) -> &'static str;
-    fn parse(&self, input: ParseStream<'_>, cx: &ParseContext<'_>) -> Result<Option<Expr>>;
+    fn parse(&self, input: ParseStream<'_>, cx: &ParseContext<'_>) -> Result<Option<Self::Parsed>>;
+    /// Rewrite the two operands before capture analysis and expression lowering.
+    fn lower(&self, left: Expr, right: Self::Parsed, cx: &ParseContext<'_>) -> Result<Expr>;
 }
 
 /// A transform over Rust expressions. Matching transforms run in graph order.
@@ -146,6 +148,7 @@ pub struct CompileContext<'a> {
     local_bindings: BTreeMap<TypeId, Rc<dyn Any>>,
     state: std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any>>,
     inline_blocks: Vec<Path>,
+    transform_macro_statements: bool,
     in_dsl_block: bool,
     macro_shadows: bindings::LexicalBindings,
     inline_selectors: Vec<Stmt>,
@@ -165,6 +168,7 @@ impl<'a> CompileContext<'a> {
             local_bindings: BTreeMap::new(),
             state: std::collections::HashMap::new(),
             inline_blocks: Vec::new(),
+            transform_macro_statements: false,
             in_dsl_block: false,
             macro_shadows: bindings::LexicalBindings::default(),
             inline_selectors: Vec::new(),
@@ -192,6 +196,11 @@ impl<'a> CompileContext<'a> {
     /// Recognize this macro path as a DSL entry point in a host block.
     pub fn inline_block(&mut self, path: Path) {
         self.inline_blocks.push(path);
+    }
+
+    /// Also run expression transforms over macros written as statements.
+    pub fn transform_macro_statements(&mut self) {
+        self.transform_macro_statements = true;
     }
 
     pub fn input_shadowing(&self, name: &Ident) -> bindings::Shadowing {
@@ -282,10 +291,6 @@ impl<'a> CompileContext<'a> {
             });
         }
         selector
-    }
-
-    pub fn appended_argument(&self, mac: &syn::Macro) -> Option<Expr> {
-        self.parsed.argument(mac)
     }
 
     pub fn parsed_operation(&self, mac: &syn::Macro) -> Option<Rc<OperationInfo>> {
@@ -552,7 +557,8 @@ impl CompileContext<'_> {
                     Stmt::Local(local)
                 }
                 Stmt::Macro(stmt)
-                    if ParseArena::is_marker(&stmt.mac)
+                    if self.transform_macro_statements
+                        || ParseArena::is_marker(&stmt.mac)
                         || matches!(
                             self.inline_shadowing(&stmt.mac.path),
                             Some(Shadowing::None | Shadowing::Conditional(_))
@@ -595,10 +601,6 @@ impl CompileContext<'_> {
     fn lower_expr(&mut self, expr: Expr) -> Result<Expr> {
         match expr {
             Expr::Macro(value) if ParseArena::is_marker(&value.mac) => self.operation(value),
-            Expr::Macro(value) if self.parsed.argument(&value.mac).is_some() => Err(Error::new(
-                value.mac.path.span(),
-                "an argument suffix must follow a Rust call",
-            )),
             Expr::Macro(value) => {
                 let emitted = match self.inline_shadowing(&value.mac.path) {
                     None | Some(Shadowing::Always) => return Ok(Expr::Macro(value)),
@@ -648,29 +650,7 @@ impl CompileContext<'_> {
     }
 }
 
-impl CompileContext<'_> {
-    fn lower_arguments(&mut self, args: &mut syn::punctuated::Punctuated<Expr, syn::Token![,]>) {
-        for arg in args.iter_mut() {
-            if let Expr::Macro(value) = arg
-                && let Some(suffix) = self.parsed.argument(&value.mac)
-            {
-                *arg = suffix;
-            }
-        }
-    }
-}
-
 impl Fold for CompileContext<'_> {
-    fn fold_expr_call(&mut self, mut call: syn::ExprCall) -> syn::ExprCall {
-        self.lower_arguments(&mut call.args);
-        fold::fold_expr_call(self, call)
-    }
-
-    fn fold_expr_method_call(&mut self, mut call: syn::ExprMethodCall) -> syn::ExprMethodCall {
-        self.lower_arguments(&mut call.args);
-        fold::fold_expr_method_call(self, call)
-    }
-
     fn fold_block(&mut self, body: Block) -> Block {
         let mut body = self.lower_block(body);
         let plan = self.lowered_block(&body);

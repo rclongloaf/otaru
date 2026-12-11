@@ -6,5 +6,5 @@ publish = false
 
 [dependencies]
 renamed-otaru = { package = "otaru", path = "../../../../../..", default-features = false, features = ["support"] }
-otaru-context-standalone-macros.workspace = true
 otaru-example-context-keys.workspace = true
+otaru-example-macros.workspace = true

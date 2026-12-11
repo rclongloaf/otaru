@@ -8,7 +8,7 @@ publish = false
 proc-macro = true
 
 [dependencies]
-otaru-context = { path = "../../../..", default-features = false, features = ["key-macros"] }
-otaru-example-context-keys = { path = "../../../../../../examples/context-keys" }
 proc-macro2 = "1"
 quote = "1"
+otaru-context = { path = "../../../..", default-features = false, features = ["key-macros"] }
+otaru-context-facade-fixture.workspace = true

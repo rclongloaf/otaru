@@ -231,10 +231,6 @@ impl Captures<'_> {
     }
 
     fn macro_body(&mut self, mac: &syn::Macro) -> syn::Result<()> {
-        if let Some(argument) = self.arena.argument(mac) {
-            self.visit_expr(&argument);
-            return Ok(());
-        }
         if let Some(operation) = self.arena.operation(mac) {
             for fragment in operation.info.fragments() {
                 self.locals.enter(&[]);
@@ -501,10 +497,6 @@ pub(crate) fn check_boundary_in(body: &Block, arena: &ParseArena) -> syn::Result
         fn visit_item(&mut self, _: &'ast syn::Item) {}
 
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            if let Some(argument) = self.arena.argument(mac) {
-                self.visit_expr(&argument);
-                return;
-            }
             if let Some(operation) = self.arena.operation(mac) {
                 for fragment in operation
                     .info

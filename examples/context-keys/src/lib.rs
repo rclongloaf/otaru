@@ -1,25 +1,16 @@
 #![forbid(unsafe_code)]
 
 use otaru_context::{
-    ContextKey,
     Owned,
     Shared,
+    context_key,
 };
 
+#[context_key(Owned<u32>)]
 pub enum Scale {}
 
-impl ContextKey for Scale {
-    type Binding = Owned<u32>;
-}
-
+#[context_key(Shared<str>)]
 pub enum Locale {}
 
-impl ContextKey for Locale {
-    type Binding = Shared<str>;
-}
-
+#[context_key(Owned<u32>)]
 pub enum Offset {}
-
-impl ContextKey for Offset {
-    type Binding = Owned<u32>;
-}

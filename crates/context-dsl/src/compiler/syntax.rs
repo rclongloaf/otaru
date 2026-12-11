@@ -1,5 +1,3 @@
-use std::any::TypeId;
-
 use otaru_context::WireId;
 use otaru_engine::{
     Engine,
@@ -21,18 +19,18 @@ use syn::{
 #[derive(Clone)]
 pub struct ContextKeyRef {
     path: Path,
-    id: TypeId,
+    id: WireId,
 }
 
 impl ContextKeyRef {
     pub fn of<K: otaru_context::ContextKey>(path: Path) -> Self {
         Self {
             path,
-            id: TypeId::of::<K>(),
+            id: WireId::of::<K>(),
         }
     }
 
-    pub fn type_id(&self) -> TypeId {
+    pub fn id(&self) -> WireId {
         self.id
     }
 
@@ -42,10 +40,17 @@ impl ContextKeyRef {
     }
 
     pub fn binding(&self, name: &Ident) -> TokenStream {
-        let id = WireId::from_type_id(self.id).literal(name.span());
+        let id = wire_tokens(self.id);
         let marker = &self.path;
         quote!((#id [#name] [#marker]))
     }
+}
+
+pub(super) fn wire_tokens(id: WireId) -> TokenStream {
+    let fingerprint = id.fingerprint;
+    let declaration = id.declaration();
+    let description = id.description;
+    quote!((#fingerprint #declaration #description))
 }
 
 #[derive(Default)]

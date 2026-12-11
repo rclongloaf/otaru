@@ -1,17 +1,9 @@
-use proc_macro2::{
-    Span,
-    TokenStream,
-};
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    Error,
     Ident,
-    LitInt,
-    LitStr,
-    Path,
     Result,
     Token,
-    braced,
     bracketed,
     parse::{
         ParseStream,
@@ -26,162 +18,91 @@ use crate::{
     WireId,
 };
 
-/// Expand a schema query or lexical lookup for a Rust marker.
-pub fn expand_context_key<K: ContextKey>(input: TokenStream) -> Result<TokenStream> {
-    let layout = K::Binding::LAYOUT;
-    let wire = WireId::of::<K>();
+/// Export a companion proc macro with the same name as a context key.
+///
+/// Use this at the root of a proc-macro crate. Pass the original key name or
+/// its full Rust path, for example `declare_context_key!(keys::Scale)`.
+#[macro_export]
+macro_rules! declare_context_key {
+    (:: $($key:ident)::+ $(,)?) => {
+        $crate::declare_context_key!(@path [::] $($key)::+);
+    };
+    ($($key:ident)::+ $(,)?) => {
+        $crate::declare_context_key!(@path [] $($key)::+);
+    };
+    (@path [$($prefix:tt)*] $module:ident :: $($rest:ident)::+) => {
+        $crate::declare_context_key!(@path [$($prefix)* $module::] $($rest)::+);
+    };
+    (@path [$($prefix:tt)*] $key:ident) => {
+        const _: () = $crate::__otaru_check_key_name::<$($prefix)* $key>(stringify!($key));
+
+        #[allow(non_snake_case)]
+        #[proc_macro]
+        pub fn $key(input: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream {
+            $crate::__otaru_expand_declared_key::<$($prefix)* $key>(input.into()).into()
+        }
+    };
+}
+
+pub const fn __otaru_check_key_name<K: ContextKey>(companion: &str) {
+    let name = K::__OTARU_KEY_NAME.as_bytes();
+    let companion = companion.as_bytes();
+    assert!(
+        name.len() == companion.len(),
+        "a context key companion must use the key's declared name"
+    );
+    let mut index = 0;
+    while index < name.len() {
+        assert!(
+            name[index] == companion[index],
+            "a context key companion must use the key's declared name"
+        );
+        index += 1;
+    }
+}
+
+pub fn __otaru_expand_declared_key<K: ContextKey>(input: TokenStream) -> TokenStream {
+    let id = WireId::of::<K>();
+    let fingerprint = id.fingerprint;
+    let declaration = id.declaration();
+    let description = id.description;
+    let id = quote!((#fingerprint #declaration #description));
+    let layout = match K::Binding::LAYOUT {
+        BindingLayout::Value => quote!(value),
+        BindingLayout::Shared => quote!(shared),
+        BindingLayout::Mutable => quote!(mutable),
+    };
     Parser::parse2(
-        |input: ParseStream<'_>| {
-            input.parse::<Token![@]>()?;
-            let command: Ident = input.parse()?;
-            if command == "context_keys" {
-                word(input, "v2")?;
-                let next = next_path(input)?;
-                word(input, "state")?;
+        |input: ParseStream<'_>| -> Result<TokenStream> {
+            if input.peek(Token![@]) {
+                input.parse::<Token![@]>()?;
+                keyword(input, "context_keys")?;
+                keyword(input, "v2")?;
+                keyword(input, "then")?;
+                let next;
+                bracketed!(next in input);
+                let next: TokenStream = next.parse()?;
+                keyword(input, "state")?;
                 let state: proc_macro2::TokenTree = input.parse()?;
-                let id = wire.literal(Span::call_site());
-                let layout = match layout {
-                    BindingLayout::Value => "value",
-                    BindingLayout::Shared => "shared",
-                    BindingLayout::Mutable => "mutable",
-                };
-                let layout = Ident::new(layout, Span::call_site());
-                return Ok(quote!(#next! { state #state answer [(#id #layout)] }));
-            }
-            if command == "bind_key" {
-                return bind_key(input, wire);
-            }
-            if command == "matches_key" {
-                let expected: LitInt = input.parse()?;
-                let result = if expected.base10_parse::<u64>()? == wire.0 {
-                    quote!(yes)
-                } else {
-                    quote!(no)
-                };
-                let next = next_path(input)?;
-                word(input, "state")?;
-                let state: proc_macro2::TokenTree = input.parse()?;
-                return Ok(quote!(#next! { result #result state #state }));
-            }
-
-            let marker = token_group(input)?;
-            let name = syn::parse2::<Path>(marker.clone())?
-                .segments
-                .into_iter()
-                .last()
-                .expect("a parsed path has at least one segment")
-                .ident;
-            let env;
-            bracketed!(env in input);
-            let mut kept = TokenStream::new();
-            let mut selected = None;
-            while !env.is_empty() {
-                let group: proc_macro2::Group = env.parse()?;
-                if selected.is_none() && binding_matches(&group, wire) {
-                    selected = Some(group);
-                } else {
-                    kept.extend([proc_macro2::TokenTree::Group(group)]);
-                }
-            }
-
-            match command.to_string().as_str() {
-                "read_current" => {
-                    let binding = selected.ok_or_else(|| {
-                        Error::new(name.span(), format!("missing context key {name}"))
-                    })?;
-                    let (local, witness) = Parser::parse2(
-                        |tokens: ParseStream<'_>| {
-                            tokens.parse::<LitInt>()?;
-                            let local = token_group(tokens)?;
-                            let witness;
-                            braced!(witness in tokens);
-                            Ok((local, witness.parse::<Ident>()?))
-                        },
-                        binding.stream(),
-                    )?;
-                    let value = if layout == BindingLayout::Mutable {
-                        quote!(&mut *#local)
-                    } else {
-                        quote!(#local)
-                    };
-                    Ok(quote! {{
-                        let _: ::core::marker::PhantomData<fn() -> #marker> = #witness;
-                        #value
-                    }})
-                }
-                "remove" => {
-                    word(input, "kept")?;
-                    let preceding = token_group(input)?;
-                    let next = next_path(input)?;
-                    word(input, "args")?;
-                    let args: proc_macro2::TokenTree = input.parse()?;
-                    Ok(quote!(#next! { context [#preceding #kept] payload #args }))
-                }
-                "record" => {
-                    let next = next_path(input)?;
-                    word(input, "state")?;
-                    let state: proc_macro2::TokenTree = input.parse()?;
-                    Ok(quote!(#next! { @selected #state [#selected] }))
-                }
-                _ => Err(Error::new(command.span(), "unknown typed context request")),
+                Ok(quote!(#next! { state #state answer [(#id #layout)] }))
+            } else {
+                keyword(input, "expand")?;
+                let next;
+                bracketed!(next in input);
+                let next: TokenStream = next.parse()?;
+                let request: TokenStream = input.parse()?;
+                Ok(quote!(#next! { key #id layout #layout #request }))
             }
         },
         input,
     )
+    .unwrap_or_else(|error| error.into_compile_error())
 }
 
-fn bind_key(input: ParseStream<'_>, wire: WireId) -> Result<TokenStream> {
-    let path = token_group(input)?;
-    let support = token_group(input)?;
-    let seen;
-    bracketed!(seen in input);
-    let duplicate = has_wire(&seen, wire)?;
-    let duplicate_message: LitStr = input.parse()?;
-    let next = next_path(input)?;
-    word(input, "state")?;
-    let state: proc_macro2::TokenTree = input.parse()?;
-    if duplicate {
-        return Err(Error::new_spanned(path, duplicate_message.value()));
+fn keyword(input: ParseStream<'_>, expected: &str) -> Result<()> {
+    let word: Ident = input.parse()?;
+    if word != expected {
+        return Err(syn::Error::new(word.span(), format!("expected {expected}")));
     }
-    let id = wire.literal(Span::call_site());
-    Ok(quote! {
-        #next! { key (#id [#support::ContextValue<'_, #path>] [#path]) state #state }
-    })
-}
-
-fn binding_matches(binding: &proc_macro2::Group, wire: WireId) -> bool {
-    binding
-        .stream()
-        .into_iter()
-        .next()
-        .and_then(|token| syn::parse2::<LitInt>(token.into()).ok())
-        .is_some_and(|id| id.base10_parse::<u64>().is_ok_and(|id| id == wire.0))
-}
-
-fn has_wire(input: ParseStream<'_>, wire: WireId) -> Result<bool> {
-    let mut found = false;
-    while !input.is_empty() {
-        found |= input.parse::<LitInt>()?.base10_parse::<u64>()? == wire.0;
-    }
-    Ok(found)
-}
-
-fn token_group(input: ParseStream<'_>) -> Result<TokenStream> {
-    let group;
-    bracketed!(group in input);
-    group.parse()
-}
-
-fn next_path(input: ParseStream<'_>) -> Result<TokenStream> {
-    word(input, "then")?;
-    token_group(input)
-}
-
-fn word(input: ParseStream<'_>, expected: &str) -> Result<()> {
-    let actual: Ident = input.parse()?;
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(Error::new(actual.span(), format!("expected {expected}")))
-    }
+    Ok(())
 }

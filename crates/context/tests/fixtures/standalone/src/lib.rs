@@ -1,39 +1,48 @@
 #![deny(unused_variables)]
 
 pub mod scaling {
-    use otaru_context_standalone_macros::Scale;
     use otaru_example_context_keys::Scale;
+    use otaru_example_macros::Scale;
 
     otaru_context::context_set!(pub Screen = Scale);
+
+    #[otaru_context::context_attr(Screen)]
+    pub fn scaled<T: Into<u32>>(value: T) -> u32 {
+        value.into() * otaru_context::context!(Scale)
+    }
 }
 
 pub mod spacing {
-    use otaru_context_standalone_macros::Offset;
     use otaru_example_context_keys::Offset;
+    use otaru_example_macros::Offset;
 
     otaru_context::context_set!(pub Screen = Offset);
+}
+
+pub mod other_keys {
+    pub use otaru_context_facade_fixture::Scale;
+    pub use otaru_context_standalone_macros::Scale;
 }
 
 #[cfg(test)]
 mod tests {
     use otaru_context::{
+        call,
         context,
         context_attr,
         context_set,
         with_context,
     };
-    use otaru_context_standalone_macros::{
-        Locale,
-        inherited,
-    };
+    use otaru_context_standalone_macros::inherited;
     use otaru_example_context_keys::Locale;
+    use otaru_example_macros::Locale;
 
     mod keys {
-        pub use otaru_context_standalone_macros::{
+        pub use otaru_example_context_keys::{
             Offset,
             Scale,
         };
-        pub use otaru_example_context_keys::{
+        pub use otaru_example_macros::{
             Offset,
             Scale,
         };
@@ -45,7 +54,7 @@ mod tests {
 
     macro_rules! read_inherited {
         (context $env:tt key [$($key:tt)+]) => {
-            $($key)+! { @read_current [$($key)+] $env }
+            otaru_context::__otaru_read_current! { context $env key [$($key)+] }
         };
     }
 
@@ -118,5 +127,22 @@ mod tests {
         };
 
         assert_eq!(result, (4, (4, 7)));
+    }
+
+    #[test]
+    fn callback_can_read_a_context_set_inside_ordinary_rust() {
+        #[context_attr()]
+        fn run(#[otaru_context::context_attr(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
+            with_context! { merge { Scale: 8 } {
+                let ordinary = {
+                    let body = |amount: u32| amount * 2;
+                    body(3)
+                };
+                ordinary + body(3)
+            } }
+        }
+
+        assert_eq!(run(|amount, scale| amount * scale), 30);
+        assert_eq!(call!(run(|amount, scale| amount * scale)), 30);
     }
 }

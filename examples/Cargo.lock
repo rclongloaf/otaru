@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "otaru"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "otaru-closure",
  "otaru-context-dsl",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "otaru-closure"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "otaru-engine",
  "syn",
@@ -22,9 +22,10 @@ dependencies = [
 
 [[package]]
 name = "otaru-context"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "otaru-context-macros",
+ "otaru-protocol",
  "proc-macro2",
  "quote",
  "syn",
@@ -32,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "otaru-context-dsl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "otaru-context",
  "otaru-engine",
@@ -44,8 +45,9 @@ dependencies = [
 
 [[package]]
 name = "otaru-context-macros"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "otaru-engine",
  "proc-macro2",
  "quote",
  "syn",
@@ -53,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "otaru-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -83,7 +85,6 @@ version = "0.0.0"
 dependencies = [
  "otaru-context",
  "otaru-context-dsl",
- "otaru-context-macros",
  "otaru-example-context-keys",
  "otaru-example-macros",
  "otaru-protocol",
@@ -93,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "otaru-protocol"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "proc-macro2"

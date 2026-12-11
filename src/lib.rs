@@ -18,6 +18,8 @@ pub mod prelude {
         /// the support path when the facade dependency is renamed.
         #[doc(inline)]
         pub use otaru_context::__otaru_context_for_facade as context_attr;
+        #[doc(inline)]
+        pub use otaru_context::__otaru_context_key_for_facade as context_key;
         pub use otaru_context::*;
     }
     #[cfg(any(feature = "compiler", feature = "support"))]

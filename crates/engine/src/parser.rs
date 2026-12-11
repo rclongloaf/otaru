@@ -1,6 +1,7 @@
 //! Maps registered syntax to expression nodes in a compilation-owned arena.
 
 use std::{
+    any::Any,
     cell::RefCell,
     rc::Rc,
     sync::atomic::{
@@ -12,6 +13,7 @@ use std::{
 use proc_macro2::{
     Delimiter,
     Group,
+    Span,
     TokenStream,
     TokenTree,
 };
@@ -21,12 +23,17 @@ use quote::{
     quote_spanned,
 };
 use syn::ext::IdentExt;
+use syn::fold::{
+    self,
+    Fold,
+};
 use syn::parse::{
     ParseStream,
     Parser,
     discouraged::Speculative,
 };
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::{
     Attribute,
     Block,
@@ -34,6 +41,7 @@ use syn::{
     Expr,
     ExprClosure,
     ExprMacro,
+    ExprMethodCall,
     Ident,
     Pat,
     Result,
@@ -64,7 +72,7 @@ impl ParsedBlock {
 pub(crate) struct ParseArena {
     owner: usize,
     operations: RefCell<Vec<RegisteredOperation>>,
-    arguments: RefCell<Vec<Expr>>,
+    suffixes: RefCell<Vec<ParsedSuffix>>,
 }
 
 impl Default for ParseArena {
@@ -73,7 +81,7 @@ impl Default for ParseArena {
         Self {
             owner: NEXT.fetch_add(1, Ordering::Relaxed),
             operations: RefCell::default(),
-            arguments: RefCell::default(),
+            suffixes: RefCell::default(),
         }
     }
 }
@@ -89,26 +97,31 @@ impl ParseArena {
         marker.tokens()
     }
 
-    fn append_argument(&self, expr: Expr) -> Expr {
-        let mut arguments = self.arguments.borrow_mut();
+    fn insert_suffix(&self, suffix: ParsedSuffix) -> Group {
+        let mut suffixes = self.suffixes.borrow_mut();
         let marker = Marker {
             owner: self.owner,
-            index: arguments.len(),
-        }
-        .tokens();
-        arguments.push(expr);
-        syn::parse_quote!(__dsl_argument!(#marker))
+            index: suffixes.len(),
+        };
+        suffixes.push(suffix);
+        marker.tokens()
     }
 
-    pub fn argument(&self, mac: &syn::Macro) -> Option<Expr> {
-        if !mac.path.is_ident("__dsl_argument") {
+    fn suffix(&self, call: &ExprMethodCall) -> Option<ParsedSuffix> {
+        if call.method != "__dsl_suffix" || call.args.len() != 1 || call.turbofish.is_some() {
             return None;
         }
-        let (marker, rest) = Marker::split(mac.tokens.clone())?;
+        let Expr::Macro(value) = call.args.first()? else {
+            return None;
+        };
+        if !value.mac.path.is_ident("__dsl_suffix") {
+            return None;
+        }
+        let (marker, rest) = Marker::split(value.mac.tokens.clone())?;
         if marker.owner != self.owner || !rest.is_empty() {
             return None;
         }
-        self.arguments.borrow().get(marker.index).cloned()
+        self.suffixes.borrow().get(marker.index).cloned()
     }
 
     fn marker(mac: &syn::Macro) -> Option<Marker> {
@@ -139,16 +152,69 @@ impl ParseArena {
     }
 }
 
+#[derive(Clone)]
+struct ParsedSuffix {
+    registration: usize,
+    right: Rc<dyn Any>,
+}
+
+struct RewriteSuffixes<'a, 'parse> {
+    parse: &'a ParseContext<'parse>,
+    error: Option<Error>,
+}
+
+impl Fold for RewriteSuffixes<'_, '_> {
+    fn fold_expr(&mut self, expr: Expr) -> Expr {
+        let Expr::MethodCall(call) = expr else {
+            return fold::fold_expr(self, expr);
+        };
+        let Some(suffix) = self.parse.arena.suffix(&call) else {
+            return Expr::MethodCall(fold::fold_expr_method_call(self, call));
+        };
+        let left = self.fold_expr(*call.receiver);
+        if self.error.is_some() {
+            return left;
+        }
+        let plugin = self
+            .parse
+            .engine
+            .graph
+            .suffix(suffix.registration)
+            .expect("the parser owns the suffix registration");
+        match plugin.lower(left, suffix.right.as_ref(), self.parse) {
+            Ok(expr) if call.attrs.is_empty() => expr,
+            Ok(expr) => {
+                let attributes = call.attrs;
+                syn::parse_quote!(#(#attributes)* (#expr))
+            }
+            Err(error) => {
+                self.error = Some(error);
+                syn::parse_quote!(())
+            }
+        }
+    }
+}
+
 /// Parsing access offered to a plugin after its trigger has been consumed.
 /// Groups start as raw tokens. A plugin selects the regions that contain DSL.
 pub struct ParseContext<'a> {
     engine: &'a Engine,
     arena: &'a ParseArena,
+    prefix_span: Option<Span>,
 }
 
 impl<'a> ParseContext<'a> {
     pub(crate) fn new(engine: &'a Engine, arena: &'a ParseArena) -> Self {
-        Self { engine, arena }
+        Self {
+            engine,
+            arena,
+            prefix_span: None,
+        }
+    }
+
+    /// Source span of the trigger when parsing a prefix.
+    pub fn prefix_span(&self) -> Option<Span> {
+        self.prefix_span
     }
 
     pub fn block(&self, input: ParseStream<'_>) -> Result<Block> {
@@ -161,19 +227,70 @@ impl<'a> ParseContext<'a> {
 
     pub fn block_tokens(&self, tokens: TokenStream) -> Result<Block> {
         let body = self.normalize(tokens)?;
-        syn::parse2(quote!({ #body }))
+        let block = syn::parse2(quote!({ #body }))?;
+        self.rewrite_suffixes(block, |rewrite, block| rewrite.fold_block(block))
     }
 
     pub fn expression(&self, tokens: TokenStream) -> Result<Expr> {
-        syn::parse2(self.normalize(tokens)?)
+        let expression = syn::parse2(self.normalize(tokens)?)?;
+        self.rewrite_expression(expression)
     }
 
+    /// Resolve suffixes in an expression parsed from normalized tokens.
+    pub fn rewrite_expression(&self, expression: Expr) -> Result<Expr> {
+        self.rewrite_suffixes(expression, |rewrite, expr| rewrite.fold_expr(expr))
+    }
+
+    fn rewrite_suffixes<T>(
+        &self,
+        value: T,
+        rewrite: impl FnOnce(&mut RewriteSuffixes<'_, '_>, T) -> T,
+    ) -> Result<T> {
+        if self.arena.suffixes.borrow().is_empty() {
+            return Ok(value);
+        }
+        let mut resolver = RewriteSuffixes {
+            parse: self,
+            error: None,
+        };
+        let result = rewrite(&mut resolver, value);
+        resolver.error.map_or(Ok(result), Err)
+    }
+
+    /// Append an argument to a Rust call or an operation declared with
+    /// `Operation::call`, without lowering either operand.
+    pub fn append_call_argument(&self, mut left: Expr, argument: Expr) -> Result<Expr> {
+        let span = left.span();
+        let missing_call = || Error::new(span, "an argument suffix must follow a Rust call");
+        match &mut left {
+            Expr::Call(call) => call.args.push(argument),
+            Expr::MethodCall(call) => call.args.push(argument),
+            Expr::Macro(value) => {
+                let operation = self
+                    .arena
+                    .operation(&value.mac)
+                    .and_then(|mut op| {
+                        op.info = Rc::new(op.info.append_call_argument(argument)?);
+                        Some(op)
+                    })
+                    .ok_or_else(missing_call)?;
+                value.mac.tokens = self.arena.insert(operation).into_token_stream();
+            }
+            _ => return Err(missing_call()),
+        }
+        Ok(left)
+    }
+
+    /// Normalize DSL inside a braced group with custom syntax. After parsing
+    /// the result, resolve each Rust expression with `rewrite_expression`.
     pub fn normalize_braced(&self, input: ParseStream<'_>) -> Result<TokenStream> {
         let content;
         braced!(content in input);
         self.normalize(content.parse()?)
     }
 
+    /// Normalize DSL inside a parenthesized group with custom syntax. After
+    /// parsing the result, resolve each Rust expression with `rewrite_expression`.
     pub fn normalize_parenthesized(&self, input: ParseStream<'_>) -> Result<TokenStream> {
         let content;
         parenthesized!(content in input);
@@ -184,11 +301,16 @@ impl<'a> ParseContext<'a> {
         let content;
         parenthesized!(content in input);
         let tokens = self.normalize(content.parse()?)?;
-        let mut args = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens)?;
-        while let Some(expr) = self.suffix(input)? {
-            args.push(expr);
+        let args = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens)?;
+        let mut resolved = Punctuated::new();
+        for pair in args.into_pairs() {
+            let (expression, comma) = pair.into_tuple();
+            resolved.push_value(self.rewrite_expression(expression)?);
+            if let Some(comma) = comma {
+                resolved.push_punct(comma);
+            }
         }
-        Ok(args)
+        Ok(resolved)
     }
 
     /// Parse a closure with a braced body, leaving any trailing suffixes untouched.
@@ -210,7 +332,9 @@ impl<'a> ParseContext<'a> {
                 let body = self.block(&fork)?;
                 closure.body = Box::new(syn::parse_quote!(#body));
                 input.advance_to(&fork);
-                return Ok(closure);
+                return self.rewrite_suffixes(closure, |rewrite, closure| {
+                    rewrite.fold_expr_closure(closure)
+                });
             }
             head.extend([fork.parse::<TokenTree>()?]);
         }
@@ -218,7 +342,13 @@ impl<'a> ParseContext<'a> {
     }
 
     pub fn operation(&self, input: ParseStream<'_>) -> Result<Option<Expr>> {
-        self.prefix(input)?.map(syn::parse2).transpose()
+        let Some(mut tokens) = self.prefix(input)? else {
+            return Ok(None);
+        };
+        while let Some(suffix) = self.suffix(input)? {
+            tokens.extend(suffix);
+        }
+        self.rewrite_expression(syn::parse2(tokens)?).map(Some)
     }
 
     fn prefix(&self, input: ParseStream<'_>) -> Result<Option<TokenStream>> {
@@ -236,7 +366,8 @@ impl<'a> ParseContext<'a> {
         })? {
             let Extension::Prefix { owner, plugin, .. } = extension else { unreachable!() };
             let candidate = fork.fork();
-            if let Some(info) = plugin.parse(&candidate, self)? {
+            let context = Self { engine: self.engine, arena: self.arena, prefix_span: Some(span) };
+            if let Some(info) = plugin.parse(&candidate, &context)? {
                 input.advance_to(&candidate);
                 let marker = self.arena.insert(RegisteredOperation {
                     registration,
@@ -253,22 +384,30 @@ impl<'a> ParseContext<'a> {
         Ok(None)
     }
 
-    fn suffix(&self, input: ParseStream<'_>) -> Result<Option<Expr>> {
+    fn suffix(&self, input: ParseStream<'_>) -> Result<Option<TokenStream>> {
         let fork = input.fork();
-        if !fork.peek(Ident::peek_any) {
+        if !fork.peek(Ident) {
             return Ok(None);
         }
-        let word = fork.call(Ident::parse_any)?.to_string();
-        for (_, extension) in self.engine.graph.ordered(
+        let keyword: Ident = fork.parse()?;
+        let word = keyword.to_string();
+        for (registration, extension) in self.engine.graph.ordered(
             |extension| matches!(extension, Extension::Suffix { keyword, .. } if *keyword == word),
         )? {
             let Extension::Suffix { plugin, .. } = extension else {
                 unreachable!()
             };
             let candidate = fork.fork();
-            if let Some(expr) = plugin.parse(&candidate, self)? {
+            if let Some(right) = plugin.parse(&candidate, self)? {
                 input.advance_to(&candidate);
-                return Ok(Some(expr));
+                let marker = self.arena.insert_suffix(ParsedSuffix {
+                    registration,
+                    right,
+                });
+                // A method call places the marker at Rust's postfix precedence.
+                return Ok(Some(
+                    quote_spanned!(keyword.span()=> .__dsl_suffix(__dsl_suffix!(#marker))),
+                ));
             }
         }
         Ok(None)
@@ -282,6 +421,7 @@ impl<'a> ParseContext<'a> {
             let mut out = TokenStream::new();
             let mut qualified = false;
             let mut path_end = false;
+            let mut operand = false;
             let mut at_arm = false;
             let mut dot = false;
             while !input.is_empty() {
@@ -290,10 +430,20 @@ impl<'a> ParseContext<'a> {
                     at_arm = true;
                     qualified = false;
                     path_end = false;
+                    operand = false;
                     continue;
                 }
                 if let Some(attribute) = rust_attribute(input)? {
                     out.extend(attribute);
+                    operand = false;
+                    continue;
+                }
+                if operand
+                    && !qualified
+                    && let Some(tokens) = self.suffix(input)?
+                {
+                    out.extend(tokens);
+                    path_end = false;
                     continue;
                 }
                 self.check_control_head(input)?;
@@ -306,12 +456,14 @@ impl<'a> ParseContext<'a> {
                         out.extend(tokens);
                     }
                     path_end = false;
+                    operand = true;
                     continue;
                 }
                 if input.peek(Token![::]) {
                     out.extend(input.parse::<Token![::]>()?.to_token_stream());
                     qualified = true;
                     path_end = false;
+                    operand = false;
                     continue;
                 }
                 if path_end && input.peek(Token![!]) && !input.peek(Token![!=]) {
@@ -321,7 +473,8 @@ impl<'a> ParseContext<'a> {
                         || fork.peek(syn::token::Bracket)
                         || fork.peek(syn::token::Brace)
                     {
-                        let group: TokenTree = fork.parse()?;
+                        let group: Group = fork.parse()?;
+                        operand = group.delimiter() != Delimiter::Brace;
                         out.extend(quote!(#bang #group));
                         input.advance_to(&fork);
                         path_end = false;
@@ -343,6 +496,7 @@ impl<'a> ParseContext<'a> {
                     input.advance_to(&fork);
                     out.extend(quote!(#name #bang #ident #body));
                     path_end = false;
+                    operand = false;
                     continue;
                 }
 
@@ -353,19 +507,20 @@ impl<'a> ParseContext<'a> {
                 dot = next_dot;
                 path_end = matches!(&token, TokenTree::Ident(id)
                     if syn::parse2::<Ident>(id.to_token_stream()).is_ok());
+                operand = path_end
+                    || match &token {
+                        TokenTree::Ident(name) => matches!(
+                            name.to_string().as_str(),
+                            "self" | "true" | "false" | "await"
+                        ),
+                        TokenTree::Punct(punct) => operand && punct.as_char() == '?',
+                        TokenTree::Literal(_) => true,
+                        // A braced expression can end a statement without `;`.
+                        // Parentheses make a following suffix unambiguous.
+                        TokenTree::Group(group) => group.delimiter() != Delimiter::Brace,
+                    };
                 if let TokenTree::Group(group) = token {
-                    let mut children = self.normalize(group.stream())?;
-                    if group.delimiter() == Delimiter::Parenthesis
-                        && let Some(first) = self.suffix(input)?
-                    {
-                        let mut args =
-                            Punctuated::<Expr, Token![,]>::parse_terminated.parse2(children)?;
-                        args.push(self.arena.append_argument(first));
-                        while let Some(extra) = self.suffix(input)? {
-                            args.push(self.arena.append_argument(extra));
-                        }
-                        children = args.to_token_stream();
-                    }
+                    let children = self.normalize(group.stream())?;
                     let mut normalized = Group::new(group.delimiter(), children);
                     normalized.set_span(group.span());
                     out.extend([TokenTree::Group(normalized)]);

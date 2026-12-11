@@ -1,10 +1,8 @@
 #[cfg(test)]
 extern crate self as typed_context_example;
 
-use otaru_example_macros::{
-    localized,
-    localized_view,
-};
+use otaru_context::context_attr;
+use otaru_example_macros::localized_view;
 
 mod keys {
     pub use otaru_example_context_keys::{
@@ -26,44 +24,40 @@ otaru_context::context_set!(Localized = Locale);
 otaru_context::context_set!(pub Screen = Localized + Scale);
 
 mod delays {
-    use otaru_example_context_keys::Scale;
+    use crate::keys::Scale;
+    use otaru_context::context_attr;
     use std::time::Duration;
 
-    use otaru_example_macros::{
-        Scale,
-        typed,
-    };
+    use otaru_example_macros::typed_view;
 
-    #[typed(context(Scale))]
+    #[context_attr(Scale)]
     pub fn scaled(delay: Duration) -> Duration {
         typed_view! { delay * #Scale }
     }
 
-    #[typed(context(Scale))]
-    pub fn apply(#[typed(context(crate::keys::Scale))] callback: impl Fn(u32) -> u32) -> u32 {
+    #[context_attr(Scale)]
+    pub fn apply(#[context_attr(crate::keys::Scale)] callback: impl Fn(u32) -> u32) -> u32 {
         callback(3)
     }
 
     #[cfg(test)]
-    #[typed(context(Scale))]
-    pub fn apply_overridden(
-        #[typed(context(crate::keys::Scale))] callback: impl Fn() -> u32,
-    ) -> u32 {
+    #[context_attr()]
+    pub fn apply_overridden(#[context_attr(crate::keys::Scale)] callback: impl Fn() -> u32) -> u32 {
         typed_view! { with_context { Scale: 8 } { callback() } }
     }
 }
 
-#[localized(context())]
+#[context_attr()]
 fn no_context() -> u32 {
     3
 }
 
-#[localized(context(Language))]
+#[context_attr(Language)]
 fn locale_name() -> &str {
     localized_view! { #keys::Locale }
 }
 
-#[localized(context(Screen + Language))]
+#[context_attr(Screen + Language)]
 fn caption(duration: u64) -> String {
     localized_view! {
         let delay = call delays::scaled(::core::time::Duration::from_secs(duration));
@@ -149,10 +143,9 @@ fn typed_context_flows_between_dialects() {
 
 #[test]
 fn independent_block_inherits_and_restores_context() {
-    use otaru_context_macros::context;
     use otaru_example_macros::inherited_view as independent;
 
-    #[context(Scale)]
+    #[context_attr(Scale)]
     fn scales() -> (u32, (u32, u32, u32), u32) {
         let outer = independent! { #Scale };
         let overrides = localized_view! {
@@ -170,10 +163,9 @@ fn independent_block_inherits_and_restores_context() {
 
 #[test]
 fn shared_attribute_composes_schemas_for_several_dialects() {
-    use otaru_context_macros::context;
     use otaru_example_macros::typed_view;
 
-    #[context(Screen + Language + keys::Scale)]
+    #[context_attr(Screen + Language + keys::Scale)]
     fn shared_caption(duration: u64) -> String {
         let delay =
             typed_view! { call delays::scaled(::core::time::Duration::from_secs(duration)) };
@@ -191,10 +183,9 @@ fn shared_attribute_composes_schemas_for_several_dialects() {
 
 #[test]
 fn shared_attribute_supplies_keys_to_an_independent_block() {
-    use otaru_context_macros::context;
     use otaru_example_macros::inherited_view;
 
-    #[context(keys::Scale + keys::Locale)]
+    #[context_attr(keys::Scale + keys::Locale)]
     fn scale_with_locale() -> u32 {
         inherited_view! { #Scale }
     }
@@ -204,14 +195,12 @@ fn shared_attribute_supplies_keys_to_an_independent_block() {
 
 #[test]
 fn shared_attribute_handles_borrowed_values_and_empty_schemas() {
-    use otaru_context_macros::context;
-
-    #[context(Language)]
+    #[context_attr(Language)]
     fn language() -> &str {
         localized_view! { #Language }
     }
 
-    #[context()]
+    #[context_attr()]
     fn empty() -> u32 {
         3
     }
@@ -265,7 +254,7 @@ fn shared_context_schema_probes_ordinary_closures() {
 
     assert_eq!(apply(|| (), || 4), 4);
     assert!(otaru_context_dsl::__otaru_context_probe! {
-        payload { target [apply] wire 0 closures [[no] [yes]] }
+        payload { target [apply] wire (0 "test" "test key") closures [[no] [yes]] }
         then [result] state {}
     });
 }
@@ -330,22 +319,20 @@ fn ordinary_rust_creates_and_merges_contexts() {
                     (scale, context!(Offset), context!(Language).to_owned())
                 }
             };
-            let replaced = with_context! {
-                new { keys::Scale: context!(Factor) + 7 } {
-                    context!(Scale)
-                }
-            };
-            (merged, replaced, context!(Scale), context!(Language).to_owned())
+            (merged, context!(Scale), context!(Language).to_owned())
         }
     };
 
-    assert_eq!(results, ((4, 5, "ru".to_owned()), 9, 2, "ru".to_owned()));
+    assert_eq!(results, ((4, 5, "ru".to_owned()), 2, "ru".to_owned()));
     assert_eq!(order, ["scale", "locale"]);
 }
 
 #[test]
 fn independent_block_uses_standalone_and_callback_contexts() {
     use otaru_example_macros::inherited_view as independent;
+
+    let standalone = localized_view! { call delays::apply_overridden(|| #Scale) };
+    assert_eq!(standalone, 8);
 
     let scales = localized_view!(context { keys::Scale: 2 }, {
         let start = independent! { #Scale };
@@ -359,12 +346,10 @@ fn independent_block_uses_standalone_and_callback_contexts() {
 #[test]
 fn a_new_key_can_be_bound_and_forwarded_without_engine_configuration() {
     use otaru_example_context_keys::Offset;
-    use otaru_example_macros::{
-        Offset,
-        typed,
-    };
+    use otaru_example_macros::Offset;
+    use otaru_example_macros::typed_view;
 
-    #[typed(context(Offset))]
+    #[context_attr(Offset)]
     fn offset(value: u32) -> u32 {
         typed_view! { value + #Offset }
     }
@@ -375,4 +360,31 @@ fn a_new_key_can_be_bound_and_forwarded_without_engine_configuration() {
         (outer, inner, #Offset)
     });
     assert_eq!(results, (5, 7, 2));
+}
+
+#[test]
+fn a_rust_macro_inside_a_dsl_block_can_call_the_callback() {
+    use otaru_example_macros::custom_dsl;
+
+    #[context_attr()]
+    fn run(#[context_attr(Scale)] body: impl FnOnce() -> u32) -> u32 {
+        custom_dsl! { with_context { Scale: 8 } { dbg!(body()) } }
+    }
+
+    assert_eq!(custom_dsl! { call run(|| #Scale) }, 8);
+}
+
+#[test]
+fn chained_suffixes_supply_contextual_callback_arguments() {
+    use otaru_example_macros::typed_view;
+
+    #[context_attr(Scale)]
+    fn run(value: u32, #[context_attr(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
+        body(value)
+    }
+
+    let result = typed_view!(context { Scale: 2 }, {
+        call run() by 3 with |value| { value * #Scale }
+    });
+    assert_eq!(result, 6);
 }

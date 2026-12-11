@@ -46,7 +46,7 @@ pub struct Engine {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeywordPosition {
     Prefix { block_form: bool },
-    ArgumentSuffix,
+    Suffix,
 }
 
 /// A syntax contribution shared by the compiler and editor tooling.
@@ -121,7 +121,7 @@ impl Engine {
         self.graph.remove(id)
     }
 
-    /// Register an identifier after a call's argument list.
+    /// Register an identifier that attaches to the preceding Rust expression.
     pub fn register_suffix(
         &mut self,
         suffix: impl SuffixPlugin + 'static,
@@ -161,7 +161,7 @@ impl Engine {
                 }),
                 Extension::Suffix { keyword, .. } => Some(KeywordMetadata {
                     keyword,
-                    position: KeywordPosition::ArgumentSuffix,
+                    position: KeywordPosition::Suffix,
                 }),
                 Extension::Transform(_) => None,
             })

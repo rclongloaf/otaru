@@ -1,32 +1,59 @@
 # otaru-context
 
-Typed context bindings for Rust. Use `context_attr` to declare a function's context, `context!` to read a binding, and `with_context!` to set bindings for a block. Add `otaru-context` with its default features to use these macros.
+Typed context bindings for Rust. Use `context_key` to define a key, `context_attr` to declare a function's context, `context!` to read a binding, `with_context!` to set bindings for a block, and `call!` to pass them to a function. Add `otaru-context` with its default features to use these macros.
 
 ## Declare a key
 
-Implement `ContextKey` for a Rust marker in a shared library. Choose `Owned<T>` for a value, `Shared<T>` for `&T`, or `Mutable<T>` for `&mut T`. Reading a mutable binding through `context!` reborrows the active reference. For other lifetime-dependent value types, implement `ContextBinding`.
+Declare a public marker in an ordinary library crate such as `app-keys`.
+Select `Owned<T>` for a value, `Shared<T>` for `&T`, or `Mutable<T>` for
+`&mut T`.
 
 ```rust
-use otaru_context::{ContextKey, Owned};
+use otaru_context::{Owned, context_key};
 
+#[context_key(Owned<u32>)]
 pub enum Scale {}
-
-impl ContextKey for Scale {
-    type Binding = Owned<u32>;
-}
 ```
 
-In the proc-macro crate that exports companion macros, enable the `key-macros` feature and declare a companion for each marker.
+Create its companion in a crate with `[lib] proc-macro = true`. Add a dependency
+on `app-keys` and enable the `key-macros` feature of `otaru-context`. Declare
+the companion in that crate's `src/lib.rs`.
+
+```rust
+use app_keys::Scale;
+use otaru_context::declare_context_key;
+
+declare_context_key!(Scale);
+```
+
+The macro takes the key's declared name. A qualified path such as
+`declare_context_key!(app_keys::Scale)` also works and is useful for unit structs,
+whose imported constructor would otherwise share the name of the generated
+procedural macro function.
+
+Cargo builds the type library before the companion crate so the companion can
+read the compiled type's `TypeId`. While expanding `#[context_attr]` in a crate
+that uses the key, Otaru queries the companion to resolve aliases and decide how
+many separate Rust parameters to generate.
+
+Import the type and the companion in the crate that uses the key. A facade
+module can re-export both so a single import or alias brings them into scope.
 
 ```rust,ignore
-otaru_context::declare_key_macros!(Scale = shared_keys::Scale);
+mod keys {
+    pub use app_keys::Scale;
+    pub use app_macros::Scale;
+}
+
+use keys::Scale;
 ```
 
-Import the marker and its companion macro under the same name in the calling crate. A Rust alias can rename both together. See the [standalone example](tests/fixtures/standalone/src/lib.rs) for key imports and use from a separate block macro.
+For a renamed Otaru dependency, pass `support = path::to::otaru_context` to
+`#[context_key]`.
 
 ## Declare a function's context
 
-The attribute accepts typed keys and reusable sets joined by `+`. It appends one ordinary Rust parameter per key in first-appearance order. The attribute is exported as `context_attr` by `otaru_context` and as `context` by `otaru_context_macros`.
+The attribute accepts typed keys and reusable sets joined by `+`. It appends one ordinary Rust parameter per key in first-appearance order. Import it as `otaru_context::context_attr`.
 
 ```rust,ignore
 use otaru_context::{context, context_attr, context_set};
@@ -44,6 +71,26 @@ assert_eq!(caption(3, "en", 2), "en: 6 s");
 ```
 
 The generated parameters use the key's value type, available as `ContextValue<'ctx, Key>`. `Shared` and `Mutable` generate ordinary reference parameters that use Rust's lifetime elision rules.
+
+Use `call!` to pass the active bindings in schema order. For example, inside a scope containing `Locale` and `Scale`, `call!(caption(3))` supplies both context arguments. Function paths, aliases, and explicit type arguments work in `call!`.
+
+## Pass context to a callback
+
+Put `#[context_attr(Scale)]` on the callback parameter to declare the keys it receives. The enclosing `#[context_attr()]` declares an empty function schema. The key is passed as an ordinary callback argument from the scope where `body()` runs.
+
+```rust,ignore
+use otaru_context::{context_attr, with_context};
+use crate::keys::Scale;
+
+#[context_attr()]
+fn run(#[context_attr(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
+    with_context! { merge { Scale: 8 } { body(3) } }
+}
+
+assert_eq!(run(|amount, scale| amount * scale), 24);
+```
+
+A [DSL call](../context-dsl/README.md) can supply an inline closure that reads the binding by key.
 
 ## Read context in ordinary Rust
 
@@ -65,7 +112,7 @@ In a `with_context` body the expression reads the overridden value. The next rea
 
 ## Set context in ordinary Rust
 
-Use `with_context!` with an explicit mode and a Rust block. `new` starts with just the listed keys. `merge` keeps the enclosing bindings and gives the listed values precedence.
+Use `with_context!` with an explicit mode and a Rust block. Use `new` to open the first context. Use `merge` inside an active context to preserve the enclosing bindings and give the listed values precedence. An empty `#[context_attr()]` counts as an active context.
 
 ```rust,ignore
 use otaru_context::{context, with_context};

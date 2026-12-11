@@ -14,8 +14,10 @@ use syn::{
     LitInt,
     Result,
     Stmt,
+    Token,
     parse::ParseStream,
     parse_quote,
+    punctuated::Punctuated,
 };
 
 pub(crate) struct Seconds;
@@ -113,16 +115,43 @@ fn report_captures(body: &Block, cx: &mut CompileContext<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(crate) struct Clamp;
+
+impl SuffixPlugin for Clamp {
+    type Parsed = Punctuated<Expr, Token![,]>;
+
+    fn keyword(&self) -> &'static str {
+        "clamp"
+    }
+
+    fn parse(&self, input: ParseStream<'_>, cx: &ParseContext<'_>) -> Result<Option<Self::Parsed>> {
+        let bounds = cx.call_arguments(input)?;
+        if bounds.len() != 2 {
+            return Err(input.error("clamp expects two bounds"));
+        }
+        Ok(Some(bounds))
+    }
+
+    fn lower(&self, left: Expr, bounds: Self::Parsed, _: &ParseContext<'_>) -> Result<Expr> {
+        Ok(parse_quote!((#left).clamp(#bounds)))
+    }
+}
+
 pub(crate) struct By;
 
 impl SuffixPlugin for By {
+    type Parsed = LitInt;
+
     fn keyword(&self) -> &'static str {
         "by"
     }
 
-    fn parse(&self, input: ParseStream<'_>, _: &ParseContext<'_>) -> Result<Option<Expr>> {
-        let factor = input.parse::<LitInt>()?;
-        Ok(Some(parse_quote!(#factor)))
+    fn parse(&self, input: ParseStream<'_>, _: &ParseContext<'_>) -> Result<Option<LitInt>> {
+        input.parse().map(Some)
+    }
+
+    fn lower(&self, left: Expr, factor: LitInt, cx: &ParseContext<'_>) -> Result<Expr> {
+        cx.append_call_argument(left, parse_quote!(#factor))
     }
 }
 

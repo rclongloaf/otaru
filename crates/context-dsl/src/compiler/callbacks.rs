@@ -19,12 +19,18 @@ use syn::{
     parse_quote,
 };
 
-use super::SchemaKey;
+#[derive(Clone)]
+pub(crate) struct CallbackKey {
+    pub fingerprint: u128,
+    pub declaration: String,
+    pub description: String,
+    pub name: Ident,
+}
 
 #[derive(Clone)]
 pub(crate) struct Callback {
     pub arity: usize,
-    pub schema: Vec<SchemaKey>,
+    pub schema: Vec<CallbackKey>,
 }
 
 #[derive(Default)]
@@ -116,14 +122,11 @@ impl ExprTransformPlugin for LocalCallbacks {
                     .map(|arg| cx.lowered_expression(arg))
                     .collect::<Vec<_>>();
                 let keys = target.schema.iter().map(|key| {
-                    let id = &key.id;
-                    let name = &key
-                        .term
-                        .segments
-                        .last()
-                        .expect("a path has a segment")
-                        .ident;
-                    quote!((#id [#name]))
+                    let fingerprint = key.fingerprint;
+                    let declaration = &key.declaration;
+                    let description = &key.description;
+                    let name = &key.name;
+                    quote!(((#fingerprint #declaration #description) [#name]))
                 });
                 let facade = super::support_path(cx.engine())?;
                 Plan::emit(

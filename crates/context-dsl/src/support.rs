@@ -17,17 +17,18 @@ macro_rules! __otaru_render_plan {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __otaru_overlay_paths {
-    (payload { bindings $bindings:tt body $body:tt }) => {
+    (payload { current $current:ident bindings $bindings:tt body $body:tt }) => {
         $crate::__otaru_bind_paths! {
             bindings $bindings support [$crate]
             duplicate "duplicate context override"
-            then [$crate::__otaru_overlay_paths] state { body $body }
+            then [$crate::__otaru_overlay_paths] state { current $current body $body }
         }
     };
-    (state { body $body:tt } bind [$(($name:ident [$ty:ty] $value:tt))*] replace $entries:tt) => {{
+    (state { current $current:ident body $body:tt }
+     bind [$(($name:ident [$ty:ty] $value:tt))*] replace $entries:tt) => {{
         $(let $name: $ty = $crate::__protocol::render!(plan $value);)*
         $crate::with_context! {
-            @bindings merge $entries body { $crate::__protocol::render! { plan $body } }
+            @bindings merge $entries body { $crate::__protocol::render! { plan $body } } at $current
         }
     }};
 }
@@ -35,13 +36,14 @@ macro_rules! __otaru_overlay_paths {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __otaru_start_block {
-    (bindings $bindings:tt render $render:tt body $body:tt) => {
+    (current $current:ident bindings $bindings:tt render $render:tt body $body:tt) => {{
+        $crate::__otaru_require_no_context! { $current }
         $crate::__otaru_bind_paths! {
             bindings $bindings support [$crate]
             duplicate "duplicate context binding"
             then [$crate::__otaru_start_block] state { render $render body $body }
         }
-    };
+    }};
     (state { render $render:tt body $body:tt }
      bind [$( ($name:ident [$ty:ty] {$($value:tt)*}) )*] replace $entries:tt) => {{
         $(let $name: $ty = $($value)*;)*
@@ -125,7 +127,7 @@ macro_rules! __otaru_context_probe {
 #[macro_export]
 macro_rules! __otaru_key_probe {
     (payload { target [$($target:tt)+] wire $wire:tt } then $next:tt state $state:tt) => {
-        $($target)+! { @matches_key $wire then $next state $state }
+        $($target)+! { expand [$crate::__otaru_expand_key] @matches_key $wire then $next state $state }
     };
 }
 
@@ -156,32 +158,25 @@ macro_rules! __otaru_unshadowed_key_use {
 macro_rules! __otaru_invoke {
     (payload { target [$($target:tt)+] function $function:tt render $render:tt facade $facade:tt args $args:tt }) => {
         $($target)+! {
-            @context_invoke arguments $args then [$crate::__otaru_invoke]
+            @context_invoke then [$crate::__otaru_invoke]
             state { target [$($target)+] function $function render $render
                     facade $facade args $args }
         }
     };
-    (state { target [$($target:tt)+] function $function:tt render $render:tt
-             facade $facade:tt args $args:tt } dialect) => {
-        $($target)+!(@otaru_call function $function render $render facade $facade args $args)
-    };
-    (state { target $target:tt function [$($function:tt)+] render $render:tt
+    (state { target $target:tt function $function:tt render $render:tt
              facade $facade:tt args [$($args:tt)*] }
-     required [$(($key:tt $name:tt))*]) => {
-        $($function)+(
-            $($crate::__otaru_value_argument! { render $render arg $args },)*
-            $($crate::__otaru_read_context_argument! { key $key name $name },)*
-        )
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __otaru_read_context_argument {
-    (key $key:tt name $name:tt) => {
-        $crate::with_current_context! {
-            then [$crate::__otaru_read_by_id] tail { key $key name $name }
+     required $required:tt arguments all_ordinary) => {
+        $crate::__otaru_invoke_with_context! {
+            state {
+                function $function args [$($crate::__otaru_value_argument! { render $render arg $args },)*]
+                at $function
+            }
+            required $required arguments all_ordinary
         }
+    };
+    (state { target [$($target:tt)+] function $function:tt render $render:tt
+             facade $facade:tt args $args:tt } required $required:tt arguments $arguments:tt) => {
+        $($target)+!(@otaru_call function $function render $render facade $facade args $args)
     };
 }
 

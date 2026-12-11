@@ -1,18 +1,18 @@
+use otaru_example_macros::time_expr as custom_dsl;
 use std::time::Duration;
-
-use otaru_example_macros::time_expr;
-
-fn multiply(delay: Duration, factor: u32) -> Duration {
-    delay * factor
-}
 
 fn adjust(delay: Duration, transform: impl FnOnce(Duration) -> Duration) -> Duration {
     transform(delay)
 }
 
 fn main() {
-    let scaled = time_expr! { multiply(seconds 2) by 3 };
-    let adjusted = time_expr! { adjust(seconds 2) with |delay| { delay + seconds 1 } };
-    assert_eq!((scaled.as_secs(), adjusted.as_secs()), (6, 3));
-    println!("{} s, {} s", scaled.as_secs(), adjusted.as_secs());
+    let value = 8_i32;
+    let clamp_operand = custom_dsl! { 7 + value clamp (0, 10) };
+    let clamp_sum = custom_dsl! { (7 + value) clamp (0, 10) };
+    assert_eq!((clamp_operand, clamp_sum), (15, 10));
+
+    let adjusted = custom_dsl! {
+        adjust(seconds 2) with |delay| { delay + seconds 1 }
+    };
+    assert_eq!(adjusted.as_secs(), 3);
 }

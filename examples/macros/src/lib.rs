@@ -2,6 +2,17 @@
 
 mod plugins;
 
+use otaru_context::declare_context_key;
+use otaru_example_context_keys::{
+    Locale,
+    Offset,
+    Scale,
+};
+
+declare_context_key!(Locale);
+declare_context_key!(Offset);
+declare_context_key!(Scale);
+
 use otaru::prelude::{
     Engine,
     closure,
@@ -10,6 +21,7 @@ use otaru::prelude::{
 };
 use plugins::{
     By,
+    Clamp,
     Seconds,
     Settings,
     TraceIf,
@@ -31,6 +43,7 @@ fn engine() -> Result<Engine> {
     let mut engine = seconds_engine()?;
     engine.register_prefix(Twice)?;
     engine.register_suffix(By)?;
+    engine.register_suffix(Clamp)?;
     closure::install(&mut engine)?;
     engine.config_mut::<Settings>().report_captures = true;
 
@@ -72,53 +85,23 @@ pub fn via_wrapper(input: TokenStream) -> TokenStream {
     expand(input, Ok(engine))
 }
 
+fn context_engine() -> syn::Result<Engine> {
+    let mut engine = Engine::new(parse_quote!(::otaru_protocol));
+    context_dsl::compiler::install(&mut engine, parse_quote!(::otaru_context_dsl))?;
+    Ok(engine)
+}
+
+context_dsl::declare_context_block_macro!(context_engine, custom_dsl);
+
 fn typed_engine() -> Result<Engine> {
     let mut engine = engine()?;
     context_dsl::compiler::install(&mut engine, parse_quote!(::otaru_context_dsl))?;
     Ok(engine)
 }
 
-context_dsl::declare_macros!(
-    typed_engine,
-    attribute_name = contextual,
-    block_name = view,
-    schema_resolver = __contextual_schema,
-    macro_crate = ::otaru_example_macros,
-);
-
-#[proc_macro]
-pub fn inherited_view(input: TokenStream) -> TokenStream {
-    finish((|| {
-        let engine = typed_engine()?;
-        let block = engine.parse_block(input.into())?;
-        let plan = engine.plan_block(block, Vec::new())?;
-        let protocol = engine.protocol();
-        Ok(parse_quote!(#protocol::render! { plan #plan }))
-    })())
-    .into()
-}
-
-context_dsl::declare_macros!(
-    typed_engine,
-    attribute_name = typed,
-    block_name = typed_view,
-    schema_resolver = __typed_schema,
-    macro_crate = ::otaru_example_macros,
-);
-
-context_dsl::declare_macros!(
-    typed_engine,
-    attribute_name = localized,
-    block_name = localized_view,
-    schema_resolver = __localized_schema,
-    macro_crate = ::otaru_example_macros,
-);
-
-otaru_context::declare_key_macros!(
-    Scale = otaru_example_context_keys::Scale,
-    Locale = otaru_example_context_keys::Locale,
-    Offset = otaru_example_context_keys::Offset,
-);
+context_dsl::declare_context_block_macro!(typed_engine, inherited_view);
+context_dsl::declare_context_block_macro!(typed_engine, typed_view);
+context_dsl::declare_context_block_macro!(typed_engine, localized_view);
 
 #[cfg(test)]
 mod tests {
@@ -130,6 +113,6 @@ mod tests {
         let metadata = context_dsl::compiler::dialect_metadata(&engine).unwrap();
         assert_eq!(metadata.version, 1);
         assert!(metadata.keywords.iter().any(|entry| entry.keyword == "by"
-            && entry.position == otaru::prelude::KeywordPosition::ArgumentSuffix));
+            && entry.position == otaru::prelude::KeywordPosition::Suffix));
     }
 }
