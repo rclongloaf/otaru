@@ -6,7 +6,6 @@ use std::{
         TypeId,
     },
     collections::HashMap,
-    collections::HashSet,
     rc::Rc,
 };
 
@@ -36,7 +35,6 @@ use crate::graph::{
 /// own engine, register plugins and expose the resulting dialect.
 pub struct Engine {
     protocol: Path,
-    pub(crate) reserved: HashSet<String>,
     pub(crate) profile_hook: Option<Path>,
     settings: HashMap<TypeId, Box<dyn Any>>,
     pub(crate) graph: PluginGraph,
@@ -61,7 +59,6 @@ impl Engine {
     pub fn new(protocol: Path) -> Self {
         Self {
             protocol,
-            reserved: HashSet::new(),
             profile_hook: None,
             settings: HashMap::new(),
             graph: PluginGraph::default(),
@@ -83,11 +80,6 @@ impl Engine {
 
     pub fn protocol(&self) -> &Path {
         &self.protocol
-    }
-
-    pub fn reserve(&mut self, words: &[&str]) {
-        self.reserved
-            .extend(words.iter().map(|word| (*word).to_owned()));
     }
 
     /// Set a hook that takes a name and returns a guard to hold for the

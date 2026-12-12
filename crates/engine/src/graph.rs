@@ -1,7 +1,10 @@
 use std::{
     any::Any,
     cell::OnceCell,
-    collections::BTreeSet,
+    collections::{
+        BTreeSet,
+        HashSet,
+    },
     rc::Rc,
     sync::atomic::{
         AtomicUsize,
@@ -119,6 +122,7 @@ pub(crate) struct PluginGraph {
     entries: Vec<Option<Extension>>,
     edges: BTreeSet<(PluginId, PluginId)>,
     order: OnceCell<Vec<PluginId>>,
+    keywords: OnceCell<HashSet<&'static str>>,
 }
 
 impl Default for PluginGraph {
@@ -129,6 +133,7 @@ impl Default for PluginGraph {
             entries: Vec::new(),
             edges: BTreeSet::new(),
             order: OnceCell::new(),
+            keywords: OnceCell::new(),
         }
     }
 }
@@ -138,7 +143,23 @@ impl PluginGraph {
         let id = self.handle(self.entries.len());
         self.entries.push(Some(plugin));
         self.order.take();
+        self.keywords.take();
         id
+    }
+
+    pub fn keywords(&self) -> &HashSet<&'static str> {
+        self.keywords.get_or_init(|| {
+            self.entries
+                .iter()
+                .flatten()
+                .filter_map(|extension| match extension {
+                    Extension::Prefix { keyword, .. } | Extension::Suffix { keyword, .. } => {
+                        Some(*keyword)
+                    }
+                    Extension::Transform(_) => None,
+                })
+                .collect()
+        })
     }
 
     pub fn before(&mut self, first: PluginId, second: PluginId) -> Result<()> {
@@ -282,6 +303,7 @@ impl PluginGraph {
             ));
         }
         self.entries[id.index] = Some(Extension::prefix(keyword, plugin));
+        self.keywords.take();
         Ok(())
     }
 
@@ -298,6 +320,7 @@ impl PluginGraph {
         self.edges
             .retain(|&(first, second)| first != id && second != id);
         self.order.take();
+        self.keywords.take();
         true
     }
 }

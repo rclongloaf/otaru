@@ -5,13 +5,13 @@ mod tests {
     use otaru_example_macros::Scale;
     use renamed_otaru::prelude::context::{
         Owned,
-        context_attr,
+        context,
         context_key,
     };
 
-    #[context_attr(support = ::renamed_otaru::prelude::context, Scale)]
+    #[context(support = ::renamed_otaru::prelude::context, Scale)]
     fn scale() -> u32 {
-        renamed_otaru::prelude::context::context!(Scale)
+        renamed_otaru::prelude::context::val!(Scale)
     }
 
     #[test]

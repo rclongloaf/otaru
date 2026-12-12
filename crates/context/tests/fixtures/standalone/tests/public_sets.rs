@@ -1,6 +1,6 @@
 use otaru_context::{
     context,
-    context_attr,
+    val,
 };
 use otaru_context_standalone::{
     scaling,
@@ -16,9 +16,9 @@ use otaru_example_macros::{
     Scale,
 };
 
-#[context_attr(scaling::Screen + Spacing)]
+#[context(scaling::Screen + Spacing)]
 fn values() -> (u32, u32) {
-    (context!(Scale), context!(Offset))
+    (val!(Scale), val!(Offset))
 }
 
 #[test]

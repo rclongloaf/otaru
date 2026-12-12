@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Dialect-independent context attribute for Rust functions"
+description = "Procedural macros for typed context in Rust"
 
 [lib]
 proc-macro = true

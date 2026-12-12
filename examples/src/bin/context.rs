@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-#[cfg(test)]
 use otaru_context::context;
-use otaru_context::context_attr;
+#[cfg(test)]
+use otaru_context::val;
 use otaru_example_context_keys::Scale;
 use otaru_example_macros::{
     Scale,
@@ -12,12 +12,12 @@ use otaru_example_macros::{
 mod delays {
     use super::{
         Scale,
-        context_attr,
+        context,
         custom_dsl,
     };
     use std::time::Duration;
 
-    #[context_attr(Scale)]
+    #[context(Scale)]
     pub fn scaled(delay: Duration) -> Duration {
         custom_dsl! { delay * #Scale }
     }
@@ -48,9 +48,9 @@ fn main() {
 
 #[test]
 fn rust_and_dsl_calls_use_the_same_context_schema() {
-    #[context_attr(Scale)]
+    #[context(Scale)]
     fn scaled(value: u32) -> u32 {
-        value * context!(Scale)
+        value * val!(Scale)
     }
 
     assert_eq!(scaled(3, 2), 6);

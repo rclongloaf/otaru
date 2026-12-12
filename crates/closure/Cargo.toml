@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Trailing closure arguments for Rust DSLs"
+description = "Trailing arguments for Rust DSLs"
 
 [dependencies]
 otaru-engine = { workspace = true }

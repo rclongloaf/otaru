@@ -14,7 +14,7 @@ It prints `ru: 6 s, ru: 12 s, ru: 6 s`. The middle call uses a local override. T
 
 Declare the type with `#[context_key]` in a library and the companion with `declare_context_key!` in a proc-macro crate. For example, `#[context_key(Shared<str>)] pub enum Locale {}` supplies a shared string reference. Import both in the caller, or re-export them from the same module. [Declare a key](../context/README.md#declare-a-key)
 
-`#[context_attr(Localized + Scale)]` resolves each term through its companion. Define a reusable set with `context_set!(Localized = Locale)`, or compose sets by writing `context_set!(Screen = Localized + Scale)`. An import such as `use keys::Locale as Language` can alias the key and its companion together. `Screen + Language` keeps the first occurrence of each marker and appends exactly one ordinary Rust parameter per marker. Use `#[context_attr()]` to declare an empty function schema. A callback parameter such as `#[context_attr(Scale)] body: impl FnOnce()` declares a separate schema and receives active values at `body()`. DSL `call` reads this schema to expand an inline closure supplied by the caller.
+`#[context(Localized + Scale)]` resolves each term through its companion. Define a reusable set with `context_set!(Localized = Locale)`, or compose sets by writing `context_set!(Screen = Localized + Scale)`. An import such as `use keys::Locale as Language` can alias the key and its companion together. `Screen + Language` keeps the first occurrence of each marker and appends exactly one ordinary Rust parameter per marker. Use `#[context_args]` to declare callback schemas and open a context around the call with a `context { … }` DSL header or a Rust `with_context! { new … }` block. Use `#[context()]` to start the function with an empty context. A parameter such as `#[context(Scale)] body: impl FnOnce()` declares a separate schema and receives active values at `call body()`. `call` appends the callee’s context arguments.
 
 `#Key`, `with_context` and standalone block headers resolve key companions as Rust macro paths. An import such as `use keys::Locale as Language` lets `custom_dsl!(context { Language: "en" }, { #keys::Locale })` read the initial value. Inside a DSL block, `with_context { keys::Locale: "fr" } { #Language }` reads the override. The standalone header opens the first context and evaluates its initializers in the caller’s Rust scope. Inside an active context, omit the header and apply overrides with `with_context`. Each binding list accepts a key once, including when several paths refer to it.
 
@@ -24,13 +24,15 @@ Use paths to publicly re-exported keys or sets in the schemas of contextual call
 
 ## Context and calls
 
-Import the block macro or use a qualified path. A block inside a function with `#[context_attr]` inherits the function's context. Use ordinary Rust blocks within that DSL block.
+Write `ctx(Scale + Offset) move |value| { value * #Scale + #Offset }` to declare a closure’s context schema. Otaru adds the context parameters after `value`, in schema order. Store the closure in a local variable, pass it directly as an argument, or append it with `with ctx(Scale + Offset) move |value| { … }`. Use the same key order in the closure and in the receiving parameter’s `#[context(...)]`. The equivalent macro in ordinary Rust is `ctx!(Scale + Offset, move |value| { … })`.
+
+Import the block macro or use a qualified path. A block inside a function with `#[context]` inherits the function's context. Use ordinary Rust blocks within that DSL block.
 
 The expressions in a `with_context` binding list use the surrounding context. The body and its calls use the overridden bindings for the listed keys.
 
-Plugin emitters receive the operation's `payload`. They can read lexical bindings with `otaru_context::context!` or `with_current_context!`. Installing a context around a child plan makes its bindings visible to both DSL operations and independent block macros.
+Plugin emitters receive the operation's `payload`. They can read lexical bindings with `otaru_context::val!` or `with_current_context!`. Installing a context around a child plan makes its bindings visible to both DSL operations and independent block macros.
 
-Plugins attach `ContextEffects` to a parsed operation. Use `reads::<Key>()` for direct reads of the enclosing binding and `rebinds_in::<Key>(index)` for a replacement installed around one fragment. The index is zero-based in the order passed to `with_fragments`. Each sibling fragment keeps its own context effects. The emitter installs the replacement with `with_context!`.
+Plugins attach `ContextEffects::new().reads::<Key>()` to an operation that reads an enclosing binding directly. To describe a replacement for a block, import `ContextFragmentExt` and pass `Fragment::block(&body).rebinds::<Key>()` to `with_fragments`. Use `.rebinds_key(&key)` when the key is chosen at plugin registration. Each sibling fragment keeps its own context effects. The emitter installs the replacement with `with_context!`.
 
 A plugin that retains a block can use `capture_plan` to select the active keys the block uses. The retained keys supply their snapshot types and operations through `otaru_context::ContextSnapshot`. Rust checks the types and borrows of the emitted bindings.
 

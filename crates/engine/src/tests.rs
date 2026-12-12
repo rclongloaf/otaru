@@ -263,55 +263,50 @@ fn a_child_plan_cannot_consume_an_error_from_a_sibling() {
     assert_eq!(error.to_string(), "invalid sibling");
 }
 
+struct Keyword(&'static str);
+
+impl crate::PrefixPlugin for Keyword {
+    type Parsed = ();
+
+    fn keyword(&self) -> &'static str {
+        self.0
+    }
+
+    fn parse(
+        &self,
+        _: syn::parse::ParseStream<'_>,
+        _: &crate::ParseContext<'_>,
+    ) -> syn::Result<Option<crate::Operation<()>>> {
+        Ok(None)
+    }
+
+    fn lower(&self, (): (), _: &mut crate::CompileContext<'_>) -> syn::Result<syn::Expr> {
+        unreachable!()
+    }
+}
+
+impl crate::SuffixPlugin for Keyword {
+    type Parsed = ();
+
+    fn keyword(&self) -> &'static str {
+        self.0
+    }
+
+    fn parse(
+        &self,
+        _: syn::parse::ParseStream<'_>,
+        _: &crate::ParseContext<'_>,
+    ) -> syn::Result<Option<()>> {
+        Ok(None)
+    }
+
+    fn lower(&self, _: syn::Expr, (): (), _: &crate::ParseContext<'_>) -> syn::Result<syn::Expr> {
+        unreachable!()
+    }
+}
+
 #[test]
 fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
-    struct Prefix(&'static str);
-    impl crate::PrefixPlugin for Prefix {
-        type Parsed = ();
-
-        fn keyword(&self) -> &'static str {
-            self.0
-        }
-
-        fn parse(
-            &self,
-            _: syn::parse::ParseStream<'_>,
-            _: &crate::ParseContext<'_>,
-        ) -> syn::Result<Option<crate::Operation<()>>> {
-            Ok(None)
-        }
-
-        fn lower(&self, (): (), _: &mut crate::CompileContext<'_>) -> syn::Result<syn::Expr> {
-            unreachable!()
-        }
-    }
-
-    struct Suffix(&'static str);
-    impl crate::SuffixPlugin for Suffix {
-        type Parsed = ();
-
-        fn keyword(&self) -> &'static str {
-            self.0
-        }
-
-        fn parse(
-            &self,
-            _: syn::parse::ParseStream<'_>,
-            _: &crate::ParseContext<'_>,
-        ) -> syn::Result<Option<()>> {
-            Ok(None)
-        }
-
-        fn lower(
-            &self,
-            _: syn::Expr,
-            (): (),
-            _: &crate::ParseContext<'_>,
-        ) -> syn::Result<syn::Expr> {
-            unreachable!()
-        }
-    }
-
     let mut engine = Engine::new(parse_quote!(::custom_protocol));
     let prefix = engine.register_prefix(NumberParser(Some(1))).unwrap();
     for keyword in [
@@ -325,21 +320,21 @@ fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
         "two words",
     ] {
         assert!(
-            engine.register_prefix(Prefix(keyword)).is_err(),
+            engine.register_prefix(Keyword(keyword)).is_err(),
             "{keyword}"
         );
         assert!(
-            engine.replace_prefix(prefix, Prefix(keyword)).is_err(),
+            engine.replace_prefix(prefix, Keyword(keyword)).is_err(),
             "{keyword}"
         );
         assert!(
-            engine.register_suffix(Suffix(keyword)).is_err(),
+            engine.register_suffix(Keyword(keyword)).is_err(),
             "{keyword}"
         );
     }
-    engine.register_prefix(Prefix("#")).unwrap();
-    assert!(engine.register_suffix(Suffix("#")).is_err());
-    engine.register_suffix(Suffix("with")).unwrap();
+    engine.register_prefix(Keyword("#")).unwrap();
+    assert!(engine.register_suffix(Keyword("#")).is_err());
+    engine.register_suffix(Keyword("with")).unwrap();
 
     let block = engine
         .parse_block(quote!(match input {
@@ -350,6 +345,45 @@ fn grammar_tokens_cannot_be_registered_as_dsl_keywords() {
     let plan = engine.plan_block(block, Vec::new()).unwrap();
     assert!(quote!(#plan).to_string().contains("item @ Some (_)"));
     assert!(quote!(#plan).to_string().contains("1u8"));
+}
+
+#[test]
+fn control_head_conflicts_follow_active_keyword_registrations() {
+    let assert_reserved = |engine: &Engine, tokens, keyword| {
+        let Err(error) = engine.parse_block(tokens) else {
+            panic!("expected a reserved name diagnostic for `{keyword}`");
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("the name `{keyword}` is reserved by this DSL here")
+        );
+    };
+    let mut engine = Engine::new(parse_quote!(::custom_protocol));
+    let prefix_usage = quote!(if prefix_word { 1 } else { 0 });
+    let suffix_usage = quote!(while suffix_word {});
+    let replacement_usage = quote!(match replacement {
+        _ => (),
+    });
+    engine.parse_block(prefix_usage.clone()).unwrap();
+
+    let prefix = engine.register_prefix(Keyword("prefix_word")).unwrap();
+    assert_reserved(&engine, prefix_usage.clone(), "prefix_word");
+
+    let suffix = engine.register_suffix(Keyword("suffix_word")).unwrap();
+    assert_reserved(&engine, suffix_usage.clone(), "suffix_word");
+    let shared = engine.register_suffix(Keyword("prefix_word")).unwrap();
+    engine
+        .replace_prefix(prefix, Keyword("replacement"))
+        .unwrap();
+    assert_reserved(&engine, replacement_usage.clone(), "replacement");
+    assert_reserved(&engine, prefix_usage.clone(), "prefix_word");
+
+    assert!(engine.remove(shared));
+    engine.parse_block(prefix_usage).unwrap();
+    assert!(engine.remove(prefix));
+    engine.parse_block(replacement_usage).unwrap();
+    assert!(engine.remove(suffix));
+    engine.parse_block(suffix_usage).unwrap();
 }
 
 #[test]

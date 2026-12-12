@@ -1,6 +1,6 @@
 # otaru-context
 
-Typed context bindings for Rust. Use `context_key` to define a key, `context_attr` to declare a function's context, `context!` to read a binding, `with_context!` to set bindings for a block, and `call!` to pass them to a function. Add `otaru-context` with its default features to use these macros.
+Typed context bindings for Rust. Use `context_key` to define a key, `context` to declare a function's context, `val!` to read a binding, `with_context!` to set bindings for a block, and `call!` to pass them to a function. Add `otaru-context` with its default features to use these macros.
 
 ## Declare a key
 
@@ -32,7 +32,7 @@ whose imported constructor would otherwise share the name of the generated
 procedural macro function.
 
 Cargo builds the type library before the companion crate so the companion can
-read the compiled type's `TypeId`. While expanding `#[context_attr]` in a crate
+read the compiled type's `TypeId`. While expanding `#[context]` in a crate
 that uses the key, Otaru queries the companion to resolve aliases and decide how
 many separate Rust parameters to generate.
 
@@ -53,17 +53,17 @@ For a renamed Otaru dependency, pass `support = path::to::otaru_context` to
 
 ## Declare a function's context
 
-The attribute accepts typed keys and reusable sets joined by `+`. It appends one ordinary Rust parameter per key in first-appearance order. Import it as `otaru_context::context_attr`.
+The attribute accepts typed keys and reusable sets joined by `+`. It appends one ordinary Rust parameter per key in first-appearance order. Import it as `otaru_context::context`.
 
 ```rust,ignore
-use otaru_context::{context, context_attr, context_set};
+use otaru_context::{context, val, context_set};
 
 context_set!(Screen = Locale + Scale);
 
-#[context_attr(Screen + Locale)]
+#[context(Screen + Locale)]
 fn caption(seconds: u64) -> String {
-    let delay = seconds * u64::from(context!(Scale));
-    let locale = context!(Locale);
+    let delay = seconds * u64::from(val!(Scale));
+    let locale = val!(Locale);
     format!("{locale}: {delay} s")
 }
 
@@ -76,33 +76,57 @@ Use `call!` to pass the active bindings in schema order. For example, inside a s
 
 ## Pass context to a callback
 
-Put `#[context_attr(Scale)]` on the callback parameter to declare the keys it receives. The enclosing `#[context_attr()]` declares an empty function schema. The key is passed as an ordinary callback argument from the scope where `body()` runs.
+Put `#[context(Scale)]` on the callback parameter to declare the keys it receives. Use `#[context_args]` to declare the callback’s schema. Open a context around `call!(body(3))` with `with_context! { new … }`. The callback receives the value of `Scale` from that block. To start the function with an empty context, use `#[context()]` and add bindings with `merge`.
 
 ```rust,ignore
-use otaru_context::{context_attr, with_context};
+use otaru_context::{call, context_args, ctx, val, with_context};
 use crate::keys::Scale;
 
-#[context_attr()]
-fn run(#[context_attr(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
-    with_context! { merge { Scale: 8 } { body(3) } }
+#[context_args]
+fn run(#[context(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
+    with_context! { new { Scale: 8 } { call!(body(3)) } }
 }
 
-assert_eq!(run(|amount, scale| amount * scale), 24);
+let body = ctx!(Scale, |amount| { amount * val!(Scale) });
+assert_eq!(run(body), 24);
 ```
 
-A [DSL call](../context-dsl/README.md) can supply an inline closure that reads the binding by key.
+In ordinary Rust, `ctx!(Key + Set, move |args| { … })` adds context parameters in schema order. In a [DSL block](../context-dsl/README.md#context-and-calls), use `ctx(Key + Set) move |args| { … }` to read a binding by key.
+
+## Pass context to a callback field
+
+Mark the struct with `#[context_fields]` and the callback field with `#[context(Scale)]`. Use `call!((job.body)(3))` to pass the active context. Fields also accept schemas made of sets and keys joined by `+`.
+
+```rust,ignore
+use otaru_context::{call, context_fields, ctx, val, with_context};
+use crate::keys::Scale;
+
+#[context_fields]
+struct Job {
+    #[context(Scale)]
+    body: fn(u32) -> u32,
+}
+
+let job = Job { body: ctx!(Scale, |value| { value * val!(Scale) }) };
+let result = with_context! { new { Scale: 2 } {
+    call!((job.body)(3))
+} };
+assert_eq!(result, 6);
+```
+
+The generated method borrows the struct for `Fn` and `FnMut` fields and takes it by value for `FnOnce`. Field calls support `Shared<T>`, `Mutable<T>`, and `Owned<T>` where `T: Copy`.
 
 ## Read context in ordinary Rust
 
-`otaru_context::context!(Key)` expands to a read of the active binding. Import the marker and its companion macro together to use a short name or alias. Qualified paths such as `context!(crate::keys::Scale)` work as well.
+`otaru_context::val!(Key)` expands to a read of the active binding. Import the marker and its companion macro together to use a short name or alias. Qualified paths such as `val!(crate::keys::Scale)` work as well.
 
 ```rust,ignore
-use otaru_context::{context, context_attr};
+use otaru_context::{context, val};
 use crate::keys::Scale as Factor;
 
-#[context_attr(Factor)]
+#[context(Factor)]
 fn scaled(value: u32) -> u32 {
-    value * context!(Factor)
+    value * val!(Factor)
 }
 
 assert_eq!(scaled(3, 2), 6);
@@ -112,20 +136,20 @@ In a `with_context` body the expression reads the overridden value. The next rea
 
 ## Set context in ordinary Rust
 
-Use `with_context!` with an explicit mode and a Rust block. Use `new` to open the first context. Use `merge` inside an active context to preserve the enclosing bindings and give the listed values precedence. An empty `#[context_attr()]` counts as an active context.
+Use `with_context!` with an explicit mode and a Rust block. Use `new` to open the first context. Use `merge` inside an active context to preserve the enclosing bindings and give the listed values precedence. An empty `#[context()]` counts as an active context.
 
 ```rust,ignore
-use otaru_context::{context, with_context};
+use otaru_context::{val, with_context};
 use crate::keys::Scale;
 
 let values = with_context! {
     new { Scale: 2 } {
         let inside = with_context! {
-            merge { Scale: context!(Scale) * 2 } {
-                context!(Scale)
+            merge { Scale: val!(Scale) * 2 } {
+                val!(Scale)
             }
         };
-        (inside, context!(Scale))
+        (inside, val!(Scale))
     }
 };
 assert_eq!(values, (4, 2));

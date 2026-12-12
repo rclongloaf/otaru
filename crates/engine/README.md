@@ -22,7 +22,7 @@ pub fn routes(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 }
 ```
 
-Register prefix operations with `register_prefix`, postfix operations with `register_suffix`, and Rust AST transforms with `register_transform`. Prefix and suffix registration accept plain identifiers outside Rust's reserved syntax. A prefix can also use `#`, which the engine distinguishes from a Rust attribute. Registration rejects other punctuation such as the Rust pattern operator `@`. Reserve short words whose DSL form overlaps Rust with `reserve`. Pass a registration handle to `replace_prefix` to replace a parser while preserving its graph position. Use `before(first, second)` to order handlers that share a syntax trigger or match the same expression. The graph rejects cycles. Overlapping handlers need an explicit ordering, possibly through other registrations.
+Register prefix operations with `register_prefix`, postfix operations with `register_suffix`, and Rust AST transforms with `register_transform`. Prefix and suffix registration accept plain identifiers outside Rust's reserved syntax. A prefix can also use `#`, which the engine distinguishes from a Rust attribute. Registration rejects other punctuation such as the Rust pattern operator `@`. The parser uses the active prefix and suffix keywords to diagnose ambiguous names before the body of `if`, `while`, and `match`. Pass a registration handle to `replace_prefix` to replace a parser while preserving its graph position. Use `before(first, second)` to order handlers that share a syntax trigger or match the same expression. The graph rejects cycles. Overlapping handlers need an explicit ordering, possibly through other registrations.
 
 ## Write a plugin
 
@@ -35,6 +35,6 @@ Register prefix operations with `register_prefix`, postfix operations with `regi
 
 An engine accepts the expansion protocol path at construction. `Engine::render` uses that path for the final plan. Lowering nested fragments reports their diagnostics within their own result.
 
-The context extension supplies `#Key`, contextual signatures and `call path(...)`. The closure extension supplies trailing `with` clauses.
+The context extension supplies `#Key`, contextual signatures and `call path(...)`. The argument suffix extension supplies trailing `with` clauses.
 
 [Independent dialect fixture](tests/fixtures/routes) · [Expansion protocol](../protocol/README.md) · [Context extension](../context/README.md)

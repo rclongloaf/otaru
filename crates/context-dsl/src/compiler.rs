@@ -17,29 +17,25 @@ use syn::{
     Block,
     Error,
     Expr,
+    ExprCall,
     ExprClosure,
     Ident,
     Path,
     PathArguments,
     Result,
     Token,
+    parenthesized,
     parse::{
         ParseStream,
         Parser,
     },
     parse_quote,
+    punctuated::Punctuated,
 };
 
-mod callbacks;
 mod effects;
 pub(crate) mod syntax;
 
-use callbacks::callback_for;
-pub(crate) use callbacks::{
-    Callback,
-    CallbackKey,
-    Callbacks,
-};
 pub use syntax::{
     ContextKeyRef,
     DialectMetadata,
@@ -62,6 +58,7 @@ pub trait ContextCompile {
 pub(super) enum ContextUse {
     Read(Path),
     Call,
+    Lambda,
     Overlay,
 }
 
@@ -70,7 +67,6 @@ pub(super) enum ContextUse {
 #[derive(Default)]
 pub struct ContextEffects {
     reads: Vec<WireId>,
-    rebindings: Vec<(usize, WireId)>,
 }
 
 impl ContextEffects {
@@ -83,21 +79,37 @@ impl ContextEffects {
         self.reads.push(WireId::of::<K>());
         self
     }
+}
 
-    /// The operation supplies a new binding of `K` for one fragment.
-    ///
-    /// The index is zero-based in the order passed to
-    /// [`Operation::with_fragments`]. Sibling fragments use the enclosing binding.
-    pub fn rebinds_in<K: otaru_context::ContextKey>(mut self, fragment: usize) -> Self {
-        self.rebindings.push((fragment, WireId::of::<K>()));
-        self
+#[derive(Clone, Default)]
+struct ContextRebindings(Vec<WireId>);
+
+/// Describe the bindings a plugin replaces around an individual Rust fragment.
+pub trait ContextFragmentExt {
+    /// Reads of `K` inside this fragment use the replacement binding.
+    fn rebinds<K: otaru_context::ContextKey>(self) -> Self;
+
+    /// Declare a replacement for a key chosen when the plugin is installed.
+    fn rebinds_key(self, key: &ContextKeyRef) -> Self;
+}
+
+impl ContextFragmentExt for Fragment {
+    fn rebinds<K: otaru_context::ContextKey>(self) -> Self {
+        annotate_rebinding(self, WireId::of::<K>())
     }
 
-    /// Like [`Self::rebinds_in`], for a key chosen when the plugin is installed.
-    pub fn rebinds_key_in(mut self, fragment: usize, key: &ContextKeyRef) -> Self {
-        self.rebindings.push((fragment, key.id()));
-        self
+    fn rebinds_key(self, key: &ContextKeyRef) -> Self {
+        annotate_rebinding(self, key.id())
     }
+}
+
+fn annotate_rebinding(fragment: Fragment, key: WireId) -> Fragment {
+    let mut keys = fragment
+        .annotation::<ContextRebindings>()
+        .cloned()
+        .unwrap_or_default();
+    keys.0.push(key);
+    fragment.annotate(keys)
 }
 
 #[derive(Clone)]
@@ -131,13 +143,27 @@ pub fn support_path(engine: &Engine) -> Result<&syn::Path> {
     })
 }
 
-/// Install the context and composable call syntax.
+/// Return the facade for dialect keys and block macros.
+pub fn facade_path(engine: &Engine) -> Result<&syn::Path> {
+    let syntax = syntax::syntax(engine)?;
+    match &syntax.facade {
+        Some(facade) => Ok(facade),
+        None => support_path(engine),
+    }
+}
+
+/// Set the facade for dialect keys and block macros when runtime support is nested.
+pub fn set_facade_path(engine: &mut Engine, facade: syn::Path) {
+    engine.config_mut::<syntax::ContextSyntax>().facade = Some(facade);
+}
+
+/// Install the context and composable call syntax using the given runtime path.
 pub fn install(engine: &mut Engine, support: syn::Path) -> Result<()> {
     engine.config_mut::<syntax::ContextSyntax>().support = Some(support);
-    engine.register_transform(callbacks::LocalCallbacks);
     engine.register_prefix(WithContext)?;
     engine.register_prefix(ContextRead)?;
     engine.register_prefix(ContextCall)?;
+    engine.register_prefix(ContextClosure)?;
     Ok(())
 }
 
@@ -214,50 +240,96 @@ impl PrefixPlugin for ContextCall {
         Ok(Some(Operation::call(call).annotate(ContextUse::Call)))
     }
 
-    fn lower(&self, call: syn::ExprCall, cx: &mut CompileContext) -> Result<Expr> {
+    fn lower(&self, call: ExprCall, cx: &mut CompileContext) -> Result<Expr> {
         let Expr::Path(path) = *call.func else {
             unreachable!()
         };
-        let mut target = path.path.clone();
-        for segment in &mut target.segments {
-            segment.arguments = PathArguments::None;
-        }
+        let target = companion_path(&path.path);
         let args = call
             .args
             .into_iter()
-            .map(|arg| match arg {
-                Expr::Closure(closure) if closure.asyncness.is_none() => closure_plan(cx, closure),
-                expr => cx.expression_plan(expr).map(|plan| quote!([value #plan])),
-            })
+            .map(|arg| cx.expression_plan(arg))
             .collect::<Result<Vec<_>>>()?;
-        let facade = support_path(cx.engine())?;
+        let runtime = support_path(cx.engine())?;
         let protocol = cx.engine().protocol();
         cx.emit(
-            &parse_quote!(#facade::__otaru_invoke),
+            &parse_quote!(#runtime::__otaru_invoke),
             quote!(
-                target [#target] function [#path] render [#protocol::render] facade [#facade]
-                args [#(#args)*]
+                target [#target] function [#path] render [#protocol::render] args [#(#args)*]
             ),
         )
     }
 }
 
-fn closure_plan(cx: &mut CompileContext<'_>, closure: ExprClosure) -> Result<TokenStream> {
-    let mut names = Vec::new();
-    for pattern in &closure.inputs {
-        pattern_names(pattern, &mut names);
+struct ContextClosure;
+
+impl PrefixPlugin for ContextClosure {
+    type Parsed = (Punctuated<Path, Token![+]>, ExprClosure);
+
+    fn keyword(&self) -> &'static str {
+        "ctx"
     }
-    let body = cx.with_bound_names(&names, |cx| {
-        cx.without_local_bindings(|cx| match *closure.body {
-            Expr::Block(value) if value.label.is_none() => cx.block_plan(value.block),
-            value => cx.expression_plan(value),
-        })
-    })?;
-    let prefix = closure.capture;
-    let params = closure.inputs;
-    let output = closure.output;
-    let comma = (!params.is_empty() && !params.trailing_punct()).then(|| quote!(,));
-    Ok(quote!([closure [#prefix] [#params #comma] [#output] #body]))
+
+    fn parse(
+        &self,
+        input: ParseStream,
+        cx: &ParseContext<'_>,
+    ) -> Result<Option<Operation<Self::Parsed>>> {
+        if !input.peek(syn::token::Paren) {
+            return Ok(None);
+        }
+        let fork = input.fork();
+        let schema;
+        parenthesized!(schema in fork);
+        if !fork.peek(Token![|]) && !fork.peek(Token![move]) {
+            return Ok(None);
+        }
+
+        let terms;
+        parenthesized!(terms in input);
+        let schema = Punctuated::<Path, Token![+]>::parse_separated_nonempty(&terms)?;
+        if !terms.is_empty() {
+            return Err(terms.error("expected a context schema with keys and sets joined by `+`"));
+        }
+        let closure = cx.closure(input)?;
+        let fragment = Fragment::expression(&Expr::Closure(closure.clone()));
+        Ok(Some(
+            Operation::new((schema, closure))
+                .with_fragments([fragment])
+                .annotate(ContextUse::Lambda),
+        ))
+    }
+
+    fn lower(
+        &self,
+        (schema, mut closure): Self::Parsed,
+        cx: &mut CompileContext<'_>,
+    ) -> Result<Expr> {
+        let mut names = Vec::new();
+        for pattern in &closure.inputs {
+            pattern_names(pattern, &mut names);
+        }
+        let body = cx.with_bound_names(&names, |cx| {
+            cx.without_local_bindings(|cx| match *closure.body {
+                Expr::Block(body) if body.label.is_none() && body.attrs.is_empty() => {
+                    cx.block_plan(body.block)
+                }
+                body => cx.expression_plan(body),
+            })
+        })?;
+        let body = cx.embed(body)?;
+        closure.body = Box::new(parse_quote!({ #body }));
+        let runtime = support_path(cx.engine())?;
+        Ok(parse_quote!(#runtime::ctx!(#schema, #closure)))
+    }
+}
+
+fn companion_path(path: &Path) -> Path {
+    let mut target = path.clone();
+    for segment in &mut target.segments {
+        segment.arguments = PathArguments::None;
+    }
+    target
 }
 
 struct WithContext;

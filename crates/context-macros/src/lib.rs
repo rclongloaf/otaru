@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod callback;
+mod closure;
+mod fields;
 mod function;
 mod key;
 mod schema;
@@ -9,23 +11,45 @@ mod scoped;
 
 use proc_macro::TokenStream;
 
-/// Append the context keys in `#[context_attr(Key + Set)]` as Rust parameters.
+/// Append the context keys in `#[context(Key + Set)]` as Rust parameters.
 ///
-/// A parameter annotated with `#[context_attr(Key + Set)]` receives its own
-/// context arguments when invoked. Use `#[context_attr()]` on a function whose
-/// callback parameters need context but whose own schema is empty.
+/// A parameter annotated with `#[context(Key + Set)]` receives its own
+/// context arguments when invoked through `call!`. Use `#[context_args]` if
+/// only the callback parameters need context.
 ///
 /// The function body can use any block macro that requests its bindings
 /// through `otaru_context::with_current_context!`.
-/// Use `#[context_attr(support = path::to::context, Key + Set)]` to specify the
+/// Use `#[context(support = path::to::context, Key + Set)]` to specify the
 /// support path when the default dependency name is unavailable.
+/// Use `facade = path` after the support option if the dialect's host macro
+/// belongs to a separate facade.
 #[proc_macro_attribute]
-pub fn context_attr(args: TokenStream, item: TokenStream) -> TokenStream {
+pub fn context(args: TokenStream, item: TokenStream) -> TokenStream {
     finish(function::start(
         args.into(),
         item.into(),
         syn::parse_quote!(::otaru_context),
     ))
+}
+
+/// Declare context schemas for callback parameters without opening a context.
+///
+/// Open a scope with `with_context! { new … }` around the callback invocation.
+/// Use `#[context()]` to open an empty context for the entire function.
+#[proc_macro_attribute]
+pub fn context_args(args: TokenStream, item: TokenStream) -> TokenStream {
+    finish(function::start_args(
+        args.into(),
+        item.into(),
+        syn::parse_quote!(::otaru_context),
+    ))
+}
+
+/// Declare context schemas for callback fields annotated with `#[context(...)]`.
+/// Invoke a field with `call!((job.body)(3))`.
+#[proc_macro_attribute]
+pub fn context_fields(args: TokenStream, item: TokenStream) -> TokenStream {
+    finish(fields::start(args.into(), item.into()))
 }
 
 /// Implement the context key trait for a marker type.
@@ -69,15 +93,53 @@ pub fn __otaru_context_for_facade(args: TokenStream, item: TokenStream) -> Token
 }
 
 #[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __otaru_context_args_for_facade(args: TokenStream, item: TokenStream) -> TokenStream {
+    finish(function::start_args(
+        args.into(),
+        item.into(),
+        syn::parse_quote!(::otaru::__context_support),
+    ))
+}
+
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __otaru_context_fields_for_facade(args: TokenStream, item: TokenStream) -> TokenStream {
+    finish(fields::start_with_support(
+        args.into(),
+        item.into(),
+        syn::parse_quote!(::otaru::__context_support),
+    ))
+}
+
+#[doc(hidden)]
 #[proc_macro]
-pub fn __otaru_expand_context_host(input: TokenStream) -> TokenStream {
-    finish(callback::expand_host(input.into()))
+pub fn __otaru_resume_fields(input: TokenStream) -> TokenStream {
+    finish(fields::resume(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_project_field_context(input: TokenStream) -> TokenStream {
+    finish(fields::project_context(input.into()))
 }
 
 #[doc(hidden)]
 #[proc_macro]
 pub fn __otaru_resume_context(input: TokenStream) -> TokenStream {
     finish(function::resume(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_expand_ctx(input: TokenStream) -> TokenStream {
+    finish(closure::expand(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_resume_ctx(input: TokenStream) -> TokenStream {
+    finish(closure::resume(input.into()))
 }
 
 #[doc(hidden)]

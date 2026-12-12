@@ -42,7 +42,6 @@ use syn::{
 use crate::callback::{
     Callback,
     callback_bounds,
-    host,
 };
 use crate::schema::{
     self,
@@ -76,13 +75,24 @@ impl Parse for Function {
     }
 }
 
-fn callback_attribute(arg: &syn::PatType) -> Option<usize> {
-    arg.attrs.iter().position(|attr| {
+pub(super) fn callback_attribute(attrs: &[Attribute]) -> Option<usize> {
+    attrs.iter().position(|attr| {
         attr.path()
             .segments
             .last()
-            .is_some_and(|segment| segment.ident == "context_attr")
+            .is_some_and(|segment| segment.ident == "context")
     })
+}
+
+pub(super) fn callback_terms(attribute: &Attribute) -> Result<Vec<Path>> {
+    match &attribute.meta {
+        Meta::Path(_) => Ok(Vec::new()),
+        Meta::List(list) => Ok(list
+            .parse_args_with(Punctuated::<Path, Token![+]>::parse_terminated)?
+            .into_iter()
+            .collect()),
+        meta => Err(Error::new_spanned(meta, "expected #[context(Key + Set)]")),
+    }
 }
 
 pub(crate) fn expand_call(input: TokenStream) -> Result<TokenStream> {
@@ -92,6 +102,23 @@ pub(crate) fn expand_call(input: TokenStream) -> Result<TokenStream> {
             let support: TokenStream = bracket(input)?;
             word(input, "call")?;
             let ExprCall { func, args, .. } = bracket(input)?;
+            let mut receiver = func.as_ref();
+            while let Expr::Paren(expr) = receiver {
+                receiver = &expr.expr;
+            }
+            if let Expr::Field(field) = receiver {
+                let syn::Member::Named(name) = &field.member else {
+                    return Err(Error::new_spanned(field, "expected a named context field"));
+                };
+                let receiver = &field.base;
+                let method = crate::fields::method_name(name);
+                let args = args.iter();
+                return Ok(quote! {
+                    (#receiver).#method(#(#args,)* #support::with_current_context! {
+                        then [#support::__otaru_project_field_context] tail { support [#support] }
+                    })
+                });
+            }
             let Expr::Path(function @ ExprPath { qself: None, .. }) = *func else {
                 return Err(Error::new_spanned(
                     func,
@@ -113,29 +140,65 @@ pub(crate) fn expand_call(input: TokenStream) -> Result<TokenStream> {
     )
 }
 
+pub(super) fn attribute_args(
+    args: TokenStream,
+    default_support: Path,
+) -> Result<(Path, Option<Path>, Vec<Path>)> {
+    fn option(input: ParseStream<'_>, name: &str) -> Result<Option<Path>> {
+        let fork = input.fork();
+        if !fork.peek(syn::Ident) || !fork.peek2(Token![=]) || fork.parse::<syn::Ident>()? != name {
+            return Ok(None);
+        }
+        word(input, name)?;
+        input.parse::<Token![=]>()?;
+        let path = input.call(Path::parse_mod_style)?;
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+        }
+        Ok(Some(path))
+    }
+
+    Parser::parse2(
+        |input: ParseStream<'_>| {
+            let support = option(input, "support")?.unwrap_or(default_support);
+            let facade = option(input, "facade")?;
+            let terms = Punctuated::<Path, Token![+]>::parse_terminated(input)?;
+            Ok((support, facade, terms.into_iter().collect()))
+        },
+        args,
+    )
+}
+
 pub(crate) fn start(
     args: TokenStream,
     item: TokenStream,
     default_support: Path,
 ) -> Result<TokenStream> {
-    let (support, terms) = Parser::parse2(
-        |input: ParseStream<'_>| {
-            let support = if input.peek(syn::Ident) && input.peek2(Token![=]) {
-                word(input, "support")?;
-                input.parse::<Token![=]>()?;
-                let path = input.call(Path::parse_mod_style)?;
-                if !input.is_empty() {
-                    input.parse::<Token![,]>()?;
-                }
-                path
-            } else {
-                default_support
-            };
-            let terms = Punctuated::<Path, Token![+]>::parse_terminated(input)?;
-            Ok((support, terms))
-        },
-        args,
-    )?;
+    let (support, facade, terms) = attribute_args(args, default_support)?;
+    start_function(item, support, facade, Some(terms))
+}
+
+pub(crate) fn start_args(
+    args: TokenStream,
+    item: TokenStream,
+    default_support: Path,
+) -> Result<TokenStream> {
+    let (support, facade, terms) = attribute_args(args, default_support)?;
+    if let Some(term) = terms.first() {
+        return Err(Error::new_spanned(
+            term,
+            "use #[context(...)] for the function's own context",
+        ));
+    }
+    start_function(item, support, facade, None)
+}
+
+fn start_function(
+    item: TokenStream,
+    support: Path,
+    facade: Option<Path>,
+    terms: Option<Vec<Path>>,
+) -> Result<TokenStream> {
     let function: Function = syn::parse2(item.clone())?;
     if function.sig.receiver().is_some()
         || function.sig.variadic.is_some()
@@ -143,28 +206,17 @@ pub(crate) fn start(
     {
         return Err(Error::new_spanned(
             function.sig,
-            "#[context_attr] requires a Rust free function",
+            "#[context] requires a Rust free function",
         ));
     }
     let cfg = configuration_attributes(&function);
-    let mut schemas = vec![terms.into_iter().collect::<Vec<_>>()];
+    let opens_context = terms.is_some();
+    let facade = facade.as_ref().unwrap_or(&support);
+    let mut schemas: Vec<_> = terms.into_iter().collect();
     for input in &function.sig.inputs {
         let FnArg::Typed(arg) = input else { continue };
-        if let Some(position) = callback_attribute(arg) {
-            let terms = match &arg.attrs[position].meta {
-                Meta::Path(_) => Vec::new(),
-                Meta::List(list) => list
-                    .parse_args_with(Punctuated::<Path, Token![+]>::parse_terminated)?
-                    .into_iter()
-                    .collect(),
-                meta => {
-                    return Err(Error::new_spanned(
-                        meta,
-                        "expected #[context_attr(Key + Set)]",
-                    ));
-                }
-            };
-            schemas.push(terms);
+        if let Some(position) = callback_attribute(&arg.attrs) {
+            schemas.push(callback_terms(&arg.attrs[position])?);
         }
     }
     let schemas = schemas.iter().map(|terms| quote!([#([#terms])*]));
@@ -172,7 +224,8 @@ pub(crate) fn start(
         #(#cfg)*
         #support::__otaru_resolve_schemas! {
             pending [#(#schemas)*] resolved []
-            then [#support::__otaru_resume_context] state { support [#support] #item }
+            then [#support::__otaru_resume_context]
+            state { support [#support] facade [#facade] opens_context #opens_context #item }
         }
     })
 }
@@ -183,12 +236,21 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
             word(input, "schemas")?;
             let schemas;
             bracketed!(schemas in input);
-            let keys = schema::keys(&schemas)?;
             word(input, "state")?;
             let state;
             braced!(state in input);
             word(&state, "support")?;
             let support: TokenStream = bracket(&state)?;
+            word(&state, "facade")?;
+            let facade: TokenStream = bracket(&state)?;
+            word(&state, "opens_context")?;
+            let opens_context: syn::LitBool = state.parse()?;
+            let opens_context = opens_context.value;
+            let keys = if opens_context {
+                schema::keys(&schemas)?
+            } else {
+                Vec::new()
+            };
             let mut function: Function = state.parse()?;
             let mut callbacks = BTreeMap::new();
             let mut alias_checks = keys
@@ -197,9 +259,9 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
                 .collect::<TokenStream>();
             for (position, input) in function.sig.inputs.iter_mut().enumerate() {
                 let FnArg::Typed(arg) = input else { continue };
-                if let Some(attribute) = callback_attribute(arg) {
+                if let Some(attribute) = callback_attribute(&arg.attrs) {
                     arg.attrs.remove(attribute);
-                    if callback_attribute(arg).is_some() {
+                    if callback_attribute(&arg.attrs).is_some() {
                         return Err(Error::new_spanned(
                             arg,
                             "only one context schema is allowed per callback",
@@ -214,20 +276,17 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
                     let keys = schema::keys(&schemas)?;
                     alias_checks.extend(keys.iter().map(|key| key.alias_checks(&support)));
                     let types: Vec<_> = keys.iter().map(|key| key.value_type(&support)).collect();
-                    let arity = callback_bounds(&mut arg.ty, &mut function.sig.generics, &types)?;
+                    callback_bounds(&mut arg.ty, &mut function.sig.generics, &types)?;
                     callbacks.insert(
                         position,
                         Callback {
                             name: name.ident.clone(),
-                            arity,
                             keys,
                         },
                     );
                 }
             }
-            let companion = companion(&function, &support, &keys, &callbacks);
-            let body = host(function.body, &function.sig, &support, &callbacks);
-            function.body = body;
+            let companion = companion(&function, &keys, &callbacks);
             let mut bindings = Vec::new();
             let mut locals = Vec::new();
             for (index, key) in keys.iter().enumerate() {
@@ -235,7 +294,10 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
                 let id = key.id.clone().with_path(&key.path);
                 let marker = key.marker(&support);
                 let value = key.value_type(&support);
-                function.sig.inputs.push(parse_quote!(#local: #value));
+                function
+                    .sig
+                    .inputs
+                    .push(parse_quote!(#[allow(unused_mut)] mut #local: #value));
                 bindings.push(quote!((#id [#local] [#marker])));
                 locals.push(local);
             }
@@ -246,14 +308,33 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
                 inner_attrs,
                 body,
             } = function;
+            let local_companions = callbacks.values().map(local_companion);
+            let mut visible = Vec::new();
+            for input in &sig.inputs {
+                if let FnArg::Typed(arg) = input {
+                    otaru_engine::pattern_names(&arg.pat, &mut visible);
+                }
+            }
+            let name = &sig.ident;
+            let body = quote! {
+                #facade::__otaru_context_host! {
+                    support [#support] name [#name] visible [#(#visible)*] body { #body }
+                }
+            };
+            let body = if opens_context {
+                quote! {
+                    #support::with_context! { @bindings new [#(#bindings)*] body { #body } }
+                }
+            } else {
+                body
+            };
             Ok(quote! {
                 #(#attrs)* #vis #sig {
                     #(#inner_attrs)*
                     #alias_checks
                     #(let _ = &#locals;)*
-                    #support::with_context! {
-                        @bindings new [#(#bindings)*] body { #body }
-                    }
+                    #(#local_companions)*
+                    #body
                 }
                 #companion
             })
@@ -262,9 +343,28 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
     )
 }
 
+fn local_companion(callback: &Callback) -> TokenStream {
+    let name = &callback.name;
+    let ids = callback.keys.iter().map(|key| &key.id);
+    let required = callback
+        .keys
+        .iter()
+        .map(|Key { path, id, .. }| quote!((#id [#path])));
+    quote! {
+        #[allow(unused_macros)]
+        macro_rules! #name {
+            (@context_schema v1 then [$($resume:tt)+] state $state:tt) => {
+                $($resume)+! { state $state answer { required [#(#ids)*] arguments all_ordinary } }
+            };
+            (@context_invoke then [$($resume:tt)+] state $state:tt) => {
+                $($resume)+! { state $state required [#(#required)*] }
+            };
+        }
+    }
+}
+
 fn companion(
     function: &Function,
-    support: &TokenStream,
     keys: &[Key],
     callbacks: &BTreeMap<usize, Callback>,
 ) -> TokenStream {
@@ -283,13 +383,10 @@ fn companion(
     let required = keys
         .iter()
         .map(|Key { path, id, .. }| quote!((#id [#path])));
-    let (arguments, invocation) = if callbacks.is_empty() {
-        (quote!(all_ordinary), TokenStream::new())
+    let arguments = if callbacks.is_empty() {
+        quote!(all_ordinary)
     } else {
-        let args: Vec<_> = (0..function.sig.inputs.len())
-            .map(|position| format_ident!("arg{position}"))
-            .collect();
-        let arguments = args.iter().enumerate().map(|(position, _)| {
+        let arguments = (0..function.sig.inputs.len()).map(|position| {
             callbacks.get(&position).map_or_else(
                 || quote!((ordinary)),
                 |callback| {
@@ -298,49 +395,7 @@ fn companion(
                 },
             )
         });
-        let lowered = args.iter().enumerate().map(|(position, name)| {
-            if let Some(callback) = callbacks.get(&position) {
-                let bindings = callback.keys.iter().enumerate().map(|(index, key)| {
-                    let local = format_ident!(
-                        "__otaru_callback_context_{index}",
-                        span = Span::mixed_site()
-                    );
-                    let id = &key.id;
-                    let fingerprint = &id.fingerprint;
-                    let path = exported_path(&key.path, support);
-                    let marker =
-                        quote!(<#path as $($facade)+::ContextSchemaKey<#fingerprint>>::Key);
-                    quote!((#id [#local] [#marker]))
-                });
-                quote!($($facade)+::__otaru_callback_argument! {
-                    render $render schema [#(#bindings)*] arg $#name
-                })
-            } else {
-                quote!($($facade)+::__otaru_value_argument! { render $render arg $#name })
-            }
-        });
-        let reads = keys.iter().map(|key| {
-            let id = &key.id;
-            let name = &key
-                .path
-                .segments
-                .last()
-                .expect("context key has a name")
-                .ident;
-            quote!($($facade)+::__otaru_read_context_argument! { key #id name [#name] })
-        });
-        (
-            quote!([#(#arguments)*]),
-            quote! {
-                (@otaru_call function [$($target:tt)+] render $render:tt
-                 facade [$($facade:tt)+] args [#($#args:tt)*]) => {
-                    $($target)+(#(#lowered,)* #(#reads,)*)
-                };
-                (@otaru_call $($input:tt)*) => {
-                    ::core::compile_error!(::core::concat!("incorrect argument count for call ", ::core::stringify!(#name)))
-                };
-            },
-        )
+        quote!([#(#arguments)*])
     };
     quote! {
         #(#cfg)*
@@ -353,39 +408,15 @@ fn companion(
                 }
             };
             (@context_invoke then [$($resume:tt)+] state $state:tt) => {
-                $($resume)+! { state $state required [#(#required)*] arguments #arguments }
+                $($resume)+! { state $state required [#(#required)*] }
             };
-            #invocation
+
         }
         #(#cfg)*
         #[doc(hidden)]
         #[allow(unused_imports)]
         #vis use #helper as #name;
     }
-}
-
-fn exported_path(path: &Path, support: &TokenStream) -> TokenStream {
-    let mut segments = path.segments.iter();
-    if path.leading_colon.is_none()
-        && segments
-            .next()
-            .is_some_and(|segment| segment.ident == "crate")
-    {
-        return quote!($crate #( :: #segments )*);
-    }
-    if let Ok(support) = syn::parse2::<Path>(support.clone())
-        && path.leading_colon.is_some() == support.leading_colon.is_some()
-        && path.segments.len() > support.segments.len()
-        && path
-            .segments
-            .iter()
-            .zip(&support.segments)
-            .all(|(a, b)| a.ident == b.ident)
-    {
-        let suffix = path.segments.iter().skip(support.segments.len());
-        return quote!($($facade)+ #( :: #suffix )*);
-    }
-    quote!(#path)
 }
 
 fn configuration_attributes(function: &Function) -> Vec<TokenStream> {

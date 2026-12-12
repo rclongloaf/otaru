@@ -36,8 +36,6 @@ use super::{
     ContextKeyRef,
     ContextUse,
     Overlay,
-    callback_for,
-    callbacks::unshadowed,
 };
 use otaru_engine::{
     CompileContext,
@@ -277,34 +275,14 @@ impl Uses<'_, '_> {
         for segment in &mut target.segments {
             segment.arguments = syn::PathArguments::None;
         }
-        let mut closures = Vec::new();
         for argument in &call.args {
-            if let Expr::Closure(closure) = argument
-                && closure.asyncness.is_none()
-            {
-                closures.push(self.subexpression(|this| this.visit_expr(argument)));
-            } else {
-                closures.push(Predicate::known(false));
-                self.visit_expr(argument);
-            }
+            self.visit_expr(argument);
         }
         let wire = &self.wire;
-        let no_closure_effects = closures
-            .iter()
-            .all(|effect| effect.known_value() == Some(false));
-        let closures = if no_closure_effects {
-            Vec::new()
-        } else {
-            closures.iter().map(|effect| self.prepare(effect)).collect()
-        };
         let make_probe = |target: &Path| {
-            let payload = quote!(target [#target] wire #wire closures [#(#closures)*]);
-            if no_closure_effects {
-                let identity = quote!(#probe #target #wire).to_string();
-                Predicate::test_once(probe.clone(), payload, identity)
-            } else {
-                Predicate::test(probe.clone(), payload)
-            }
+            let payload = quote!(target [#target] wire #wire);
+            let identity = quote!(#probe #target #wire).to_string();
+            Predicate::test_once(probe.clone(), payload, identity)
         };
         let resolved = self.resolve_target(&target, &mut HashSet::new(), &make_probe);
         self.uses.or(resolved);
@@ -520,43 +498,6 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
 
     fn visit_item(&mut self, _: &'ast Item) {}
 
-    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        if let Expr::Path(path) = call.func.as_ref()
-            && let Some(name) = path.path.get_ident()
-            && let Some((callback, enabled)) = callback_for(self.compiler, name)
-        {
-            let matches = self.matches_ids(callback.schema.iter().map(|key| {
-                (
-                    key.fingerprint,
-                    Cow::Borrowed(key.declaration.as_str()),
-                    key.description.as_str(),
-                )
-            }));
-            let effect = if enabled.known_value() == Some(true) {
-                matches
-            } else if let Some(matches) = matches.known_value() {
-                if matches {
-                    enabled
-                } else {
-                    Predicate::known(false)
-                }
-            } else {
-                // Both the callback binding and the marker must match.
-                let Some(support) = super::support_path(self.compiler.engine()).ok() else {
-                    return;
-                };
-                Predicate::test(parse_quote!(#support::__otaru_callback_key_use), {
-                    let enabled = self.prepare(&enabled);
-                    let matches = self.prepare(&matches);
-                    quote!(enabled #enabled usage #matches)
-                })
-            };
-            self.uses
-                .or(unshadowed(effect, self.names.shadowing(name, 0)));
-        }
-        visit::visit_expr_call(self, call);
-    }
-
     fn visit_expr_closure(&mut self, value: &'ast syn::ExprClosure) {
         let mut names = Vec::new();
         for pat in &value.inputs {
@@ -617,6 +558,7 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
                     }
                 }
             }
+            Some(ContextUse::Lambda) => {}
             Some(ContextUse::Overlay) => {
                 let overlay = operation.data::<Overlay>().expect("typed overlay metadata");
                 self.record_overlay(overlay);
@@ -645,13 +587,13 @@ impl Uses<'_, '_> {
             self.uses.or(reads);
             return;
         }
-        for (index, fragment) in operation.fragments().iter().enumerate() {
+        for fragment in operation.fragments() {
             let shadows = self.matches_ids(
-                effects
+                fragment
+                    .annotation::<super::ContextRebindings>()
                     .into_iter()
-                    .flat_map(|effects| &effects.rebindings)
-                    .filter(|(fragment, _)| *fragment == index)
-                    .map(|(_, key)| {
+                    .flat_map(|rebindings| &rebindings.0)
+                    .map(|key| {
                         (
                             key.fingerprint,
                             Cow::Owned(key.declaration()),

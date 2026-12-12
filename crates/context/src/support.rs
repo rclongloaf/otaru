@@ -15,7 +15,7 @@ macro_rules! with_current_context {
 /// Pass the path to the key and its companion macro. The key must have a
 /// binding in the enclosing context.
 #[macro_export]
-macro_rules! context {
+macro_rules! val {
     (:: $($key:ident)::+ $(,)?) => {
         $crate::__otaru_read_current! { key [:: $($key)::+] }
     };
@@ -24,7 +24,7 @@ macro_rules! context {
     };
 }
 
-/// Call a `#[context_attr]` function with bindings from the active context.
+/// Call a `#[context]` function with bindings from the active context.
 ///
 /// Pass a function call such as `call!(math::scaled(3))`. The macro appends
 /// one Rust argument per context key in the function's schema.
@@ -35,11 +35,22 @@ macro_rules! call {
     };
 }
 
+/// Create a closure with a context schema such as `ctx!(Key + Set, move |arg| { ... })`.
+///
+/// The schema adds flat Rust parameters after the ordinary closure parameters.
+/// Use `val!(Key)` in the body to read a binding supplied when the closure is called.
+#[macro_export]
+macro_rules! ctx {
+    ($($input:tt)*) => {
+        $crate::__otaru_expand_ctx! { support [$crate] [$($input)*] }
+    };
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __otaru_invoke_with_context {
     (state { function [$($function:tt)+] args [$($arg:expr),* $(,)?] at $site:tt }
-     required [$(($key:tt $name:tt))*] arguments $arguments:tt) => {
+     required [$(($key:tt $name:tt))*]) => {
         $($function)+(
             $($arg,)*
             $($crate::__otaru_read_context_argument! { key $key name $name at $site },)*
@@ -260,7 +271,7 @@ macro_rules! __otaru_bind_paths {
 macro_rules! __otaru_rust_context_body {
     (state { mode $mode:ident current $current:ident body $body:tt }
      bind [$(($name:ident [$ty:ty] {$value:expr}))*] replace $entries:tt) => {{
-        $(let $name: $ty = $value;)*
+        $(#[allow(unused_mut)] let mut $name: $ty = $value;)*
         $crate::__otaru_rust_context_body! { @$mode $current entries $entries body $body }
     }};
     (@new $current:ident entries $entries:tt body $body:tt) => {{
@@ -348,22 +359,8 @@ macro_rules! __otaru_context_set {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __otaru_context_host {
-    (support $support:tt name $name:tt visible $visible:tt callbacks [] body $body:tt) => { $body };
-    ($($input:tt)*) => { $crate::__otaru_expand_context_host! { $($input)* } };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __otaru_callback_call {
-    (arity $arity:literal keys [$(($key:tt $name:tt))*] call [$target:ident($($arg:expr),* $(,)?)]) => {
-        $target($($arg,)* $($crate::__otaru_read_context_argument! { key $key name $name },)*)
-    };
-    (payload {arity $arity:literal keys [$(($key:tt $name:tt))*] target [$target:ident]
-              arguments [$($arg:tt)*] render $render:tt}) => {
-        $target($($crate::__otaru_callback_call! { @argument $render $arg },)* $($crate::__otaru_read_context_argument! { key $key name $name },)*)
-    };
-    (@argument [$($render:tt)+] $arg:tt) => {
-        $($render)+! { plan $arg }
+    (support $support:tt name $name:tt visible $visible:tt body $body:tt) => {
+        $body
     };
 }
 

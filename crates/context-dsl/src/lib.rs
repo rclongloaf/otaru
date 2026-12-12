@@ -16,7 +16,6 @@ pub use otaru_context::{
     __otaru_expand_key,
     __otaru_invoke_with_context,
     __otaru_read_by_id,
-    __otaru_read_context_argument,
     __otaru_read_current,
     __otaru_require_no_context,
     __otaru_resolve_schemas,
@@ -24,6 +23,7 @@ pub use otaru_context::{
     ContextSchemaKey,
     ContextTarget,
     ContextValue,
+    ctx,
     with_context,
     with_current_context,
 };

@@ -5,16 +5,16 @@ pub struct Scale;
 mod tests {
     use otaru::prelude::context::{
         Owned,
-        context_attr,
+        context,
         context_key,
     };
 
     use otaru_example_context_keys::Scale;
     use otaru_example_macros::Scale;
 
-    #[context_attr(Scale)]
+    #[context(Scale)]
     fn scale() -> u32 {
-        otaru::prelude::context::context!(Scale)
+        otaru::prelude::context::val!(Scale)
     }
 
     #[test]

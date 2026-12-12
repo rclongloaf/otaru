@@ -313,6 +313,67 @@ impl<'a> ParseContext<'a> {
         Ok(resolved)
     }
 
+    /// Parse the operand of an argument suffix. Binary expressions can be
+    /// grouped explicitly to keep the operator inside the argument.
+    pub fn suffix_argument(&self, input: ParseStream<'_>) -> Result<Expr> {
+        if input.peek(Token![|]) || input.peek(Token![move]) {
+            return self.closure(input).map(Expr::Closure);
+        }
+        if input.peek(Token![&])
+            || input.peek(Token![-])
+            || input.peek(Token![!])
+            || input.peek(Token![*])
+        {
+            let operator: TokenTree = input.parse()?;
+            let mutable = if input.peek(Token![mut]) {
+                Some(input.parse::<Token![mut]>()?)
+            } else {
+                None
+            };
+            let operand = self.suffix_argument(input)?;
+            return syn::parse2(quote!(#operator #mutable #operand));
+        }
+        let mut tokens = if let Some(prefix) = self.prefix(input)? {
+            prefix
+        } else if input.peek(syn::token::Brace)
+            || input.peek(syn::token::Paren)
+            || input.peek(syn::token::Bracket)
+            || input.peek(syn::Lit)
+        {
+            input.parse::<TokenTree>()?.into_token_stream()
+        } else {
+            let path: syn::ExprPath = input.parse()?;
+            let mut tokens = path.into_token_stream();
+            if input.peek(Token![!]) && !input.peek(Token![!=]) {
+                input.parse::<Token![!]>()?.to_tokens(&mut tokens);
+                input.parse::<Group>()?.to_tokens(&mut tokens);
+            }
+            tokens
+        };
+        loop {
+            if input.peek(syn::token::Paren) || input.peek(syn::token::Bracket) {
+                input.parse::<TokenTree>()?.to_tokens(&mut tokens);
+            } else if input.peek(Token![.]) && !input.peek(Token![..]) {
+                input.parse::<Token![.]>()?.to_tokens(&mut tokens);
+                if input.peek(syn::LitInt) {
+                    input.parse::<syn::LitInt>()?.to_tokens(&mut tokens);
+                } else {
+                    input.call(Ident::parse_any)?.to_tokens(&mut tokens);
+                }
+                if input.peek(Token![::]) && input.peek3(Token![<]) {
+                    input
+                        .parse::<syn::AngleBracketedGenericArguments>()?
+                        .to_tokens(&mut tokens);
+                }
+            } else if input.peek(Token![?]) {
+                input.parse::<Token![?]>()?.to_tokens(&mut tokens);
+            } else {
+                break;
+            }
+        }
+        self.expression(tokens)
+    }
+
     /// Parse a closure with a braced body, leaving any trailing suffixes untouched.
     pub fn closure(&self, input: ParseStream<'_>) -> Result<ExprClosure> {
         let fork = input.fork();
@@ -539,9 +600,11 @@ impl<'a> ParseContext<'a> {
     }
 
     fn check_control_head(&self, input: ParseStream<'_>) -> Result<()> {
-        if self.engine.reserved.is_empty()
-            || !(input.peek(Token![if]) || input.peek(Token![while]) || input.peek(Token![match]))
-        {
+        if !(input.peek(Token![if]) || input.peek(Token![while]) || input.peek(Token![match])) {
+            return Ok(());
+        }
+        let keywords = self.engine.graph.keywords();
+        if keywords.is_empty() {
             return Ok(());
         }
         let fork = input.fork();
@@ -549,7 +612,7 @@ impl<'a> ParseContext<'a> {
         if let Ok(expr) = fork.call(Expr::parse_without_eager_brace)
             && fork.peek(syn::token::Brace)
             && let Some(word) = ending_name(&expr)
-            && self.engine.reserved.contains(&word.to_string())
+            && keywords.contains(word.to_string().as_str())
         {
             return Err(Error::new(
                 word.span(),

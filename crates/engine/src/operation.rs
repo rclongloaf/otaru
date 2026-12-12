@@ -20,6 +20,7 @@ pub struct Fragment {
     pub syntax: FragmentSyntax,
     pub bindings: Vec<Pat>,
     pub callback: bool,
+    metadata: HashMap<TypeId, Rc<dyn Any>>,
 }
 
 #[derive(Clone)]
@@ -34,6 +35,7 @@ impl Fragment {
             syntax: FragmentSyntax::Expression(expr.clone()),
             bindings: Vec::new(),
             callback: false,
+            metadata: HashMap::new(),
         }
     }
 
@@ -42,6 +44,7 @@ impl Fragment {
             syntax: FragmentSyntax::Block(block.clone()),
             bindings: Vec::new(),
             callback: false,
+            metadata: HashMap::new(),
         }
     }
 
@@ -53,6 +56,16 @@ impl Fragment {
     pub fn in_callback(mut self) -> Self {
         self.callback = true;
         self
+    }
+
+    /// Attach metadata to this fragment for other compilation phases.
+    pub fn annotate<M: 'static>(mut self, metadata: M) -> Self {
+        self.metadata.insert(TypeId::of::<M>(), Rc::new(metadata));
+        self
+    }
+
+    pub fn annotation<M: 'static>(&self) -> Option<&M> {
+        self.metadata.get(&TypeId::of::<M>())?.downcast_ref()
     }
 }
 
@@ -97,13 +110,13 @@ struct CallArguments;
 impl Operation<ExprCall> {
     /// Build an operation that accepts arguments appended by suffix plugins.
     pub fn call(call: ExprCall) -> Self {
-        let arguments = call
+        let fragments = call
             .args
             .iter()
             .map(Fragment::expression)
             .collect::<Vec<_>>();
         Self::new(call)
-            .with_fragments(arguments)
+            .with_fragments(fragments)
             .annotate(CallArguments)
     }
 }
@@ -115,6 +128,11 @@ pub struct OperationInfo {
 }
 
 impl OperationInfo {
+    pub(crate) fn call_target(&self) -> Option<&Expr> {
+        self.annotation::<CallArguments>()?;
+        self.data::<ExprCall>().map(|call| call.func.as_ref())
+    }
+
     pub(crate) fn append_call_argument(&self, argument: Expr) -> Option<Self> {
         self.annotation::<CallArguments>()?;
         let mut call = self.data::<ExprCall>()?.clone();
