@@ -13,3 +13,5 @@ pub fn inherited(input: TokenStream) -> TokenStream {
     }
     .into()
 }
+
+otaru_context::declare_context_key!(otaru_context_facade_fixture::Slots);

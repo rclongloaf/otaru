@@ -37,6 +37,7 @@ pub use engine::{
 };
 pub use graph::PluginId;
 pub use operation::{
+    CallOperation,
     Fragment,
     FragmentSyntax,
     Operation,

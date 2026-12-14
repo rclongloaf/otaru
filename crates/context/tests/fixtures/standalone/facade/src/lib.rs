@@ -31,3 +31,6 @@ mod tests {
         check_binding::<Local>();
     }
 }
+
+#[otaru::prelude::context::context_key(otaru::prelude::context::Mutable<Vec<u32>>)]
+pub struct Slots;

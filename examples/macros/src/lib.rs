@@ -96,7 +96,53 @@ context_dsl::declare_context_block_macro!(context_engine, custom_dsl);
 fn typed_engine() -> Result<Engine> {
     let mut engine = engine()?;
     context_dsl::compiler::install(&mut engine, parse_quote!(::otaru_context_dsl))?;
+    engine.register_prefix(ReadsScale)?;
     Ok(engine)
+}
+
+struct ReadsScale;
+
+impl otaru::prelude::PrefixPlugin for ReadsScale {
+    type Parsed = syn::Block;
+
+    fn keyword(&self) -> &'static str {
+        "reads_scale"
+    }
+
+    fn block_form(&self) -> bool {
+        true
+    }
+
+    fn parse(
+        &self,
+        input: syn::parse::ParseStream<'_>,
+        cx: &otaru::prelude::ParseContext<'_>,
+    ) -> Result<Option<otaru::prelude::Operation<Self::Parsed>>> {
+        cx.block(input)
+            .map(otaru::prelude::Operation::new)
+            .map(Some)
+    }
+
+    fn lower(
+        &self,
+        body: Self::Parsed,
+        cx: &mut otaru::prelude::CompileContext<'_>,
+    ) -> Result<syn::Expr> {
+        use context_dsl::compiler::{
+            ContextCompile,
+            ContextKeyRef,
+        };
+        use otaru::prelude::Plan;
+
+        let key = ContextKeyRef::of::<Scale>(parse_quote!(Scale));
+        let predicate = cx.context_use(&parse_quote!(#body), &key);
+        let plan = cx.choice_plan(
+            predicate,
+            Plan::raw(parse_quote!(true)),
+            Plan::raw(parse_quote!(false)),
+        );
+        cx.embed(plan)
+    }
 }
 
 context_dsl::declare_context_block_macro!(typed_engine, inherited_view);
@@ -114,5 +160,14 @@ mod tests {
         assert_eq!(metadata.version, 1);
         assert!(metadata.keywords.iter().any(|entry| entry.keyword == "by"
             && entry.position == otaru::prelude::KeywordPosition::Suffix));
+    }
+
+    #[test]
+    fn context_calls_require_an_explicit_schema() {
+        let engine = typed_engine().unwrap();
+        let Err(error) = engine.parse_block("call scaled(3)".parse().unwrap()) else {
+            panic!("expected an explicit schema diagnostic");
+        };
+        assert!(error.to_string().contains("call(Key + Set)"));
     }
 }

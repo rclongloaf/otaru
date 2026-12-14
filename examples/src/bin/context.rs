@@ -26,11 +26,11 @@ mod delays {
 fn main() {
     let delay = Duration::from_secs(3);
     let (default, overridden, restored) = custom_dsl!(context { Scale: 2 }, {
-        let default = call delays::scaled(delay);
+        let default = call(Scale) delays::scaled(delay);
         let overridden = with_context { Scale: 4 } {
-            call delays::scaled(delay)
+            call(Scale) delays::scaled(delay)
         };
-        let restored = call delays::scaled(delay);
+        let restored = call(Scale) delays::scaled(delay);
         (default, overridden, restored)
     });
 
@@ -55,7 +55,7 @@ fn rust_and_dsl_calls_use_the_same_context_schema() {
 
     assert_eq!(scaled(3, 2), 6);
     let result = custom_dsl!(context { Scale: 2 }, {
-        call scaled(3)
+        call(Scale) scaled(3)
     });
     assert_eq!(result, 6);
 }

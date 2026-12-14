@@ -12,8 +12,6 @@ pub mod prelude {
     #[cfg(feature = "support")]
     /// Typed Rust context bindings.
     pub mod context {
-        pub use otaru_context::__otaru_context_args_for_facade as context_args;
-        pub use otaru_context::__otaru_context_fields_for_facade as context_fields;
         /// Declare a function's context using keys and sets joined by `+`.
         ///
         /// Use `#[context(support = path::to::context, Key)]` to override
@@ -28,6 +26,7 @@ pub mod prelude {
     pub use otaru_context_dsl as context_dsl;
     #[cfg(feature = "compiler")]
     pub use otaru_engine::{
+        CallOperation,
         CompileContext,
         Engine,
         ExprTransformPlugin,

@@ -16,7 +16,7 @@ fn scaled(value: u32) -> u32 {
 }
 
 let result = custom_dsl!(context { Scale: 2 }, {
-    call scaled(3)
+    call(Scale) scaled(3)
 });
 assert_eq!(result, 6);
 ```
@@ -31,7 +31,7 @@ The examples require Rust 1.95 or newer.
 
 ## Context
 
-A context is a set of typed values available within a function or block. Declare which keys a function needs with `#[context]`, then use `call!` to pass their values from the surrounding context.
+A context is a set of typed values available within a function or block. Otaru provides tools for declaring and passing ordered sets of function arguments.
 
 ### Declare and import context keys
 
@@ -47,7 +47,7 @@ Add the dependency to `app-keys/Cargo.toml`.
 
 ```toml
 [dependencies]
-otaru-context = "0.4"
+otaru-context = "0.5"
 ```
 
 Declare the first key in `app-keys`. Its binding determines how functions receive its value.
@@ -73,7 +73,7 @@ proc-macro = true
 
 [dependencies]
 app-keys = { path = "../app-keys" }
-otaru-context = { version = "0.4", default-features = false, features = ["key-macros"] }
+otaru-context = { version = "0.5", default-features = false, features = ["key-macros"] }
 ```
 
 At the root of `app-macros/src/lib.rs`, declare the companion macro. It has the same name as its key type, so `Scale` gets a macro called `Scale!`.
@@ -95,7 +95,7 @@ Add the dependencies to the `Cargo.toml` of the crate where you'll use the key.
 [dependencies]
 app-keys = { path = "../app-keys" }
 app-macros = { path = "../app-macros" }
-otaru-context = "0.4"
+otaru-context = "0.5"
 ```
 
 In `app/src/main.rs`, define a `keys` module that re-exports the type and its companion. The same `use crate::keys::Scale;` brings both names into scope in any module in `app`.
@@ -125,14 +125,14 @@ fn scaled(value: u32) -> u32 {
 fn main() {
     let result = with_context! {
         new { Scale: 2 } {
-            call!(scaled(3))
+            call!(Scale, scaled(3))
         }
     };
     assert_eq!(result, 6);
 }
 ```
 
-`#[context(Scale)]` adds a regular `u32` parameter at the end of `scaled`'s parameter list. `call!(scaled(3))` passes the current value of `Scale` as that argument, so the call in the example is equivalent to `scaled(3, 2)`. If a required key is missing, the call fails at compile time. [Context examples](crates/context/README.md)
+`#[context(Scale)]` adds a regular `u32` parameter at the end of `scaled`'s parameter list. `call!(Scale, scaled(3))` passes the current value of `Scale` as that argument, so the call in the example is equivalent to `scaled(3, 2)`. If a required key is missing, the call fails at compile time. [Context examples](crates/context/README.md)
 
 ### Combine schemas
 
@@ -154,7 +154,7 @@ fn caption(value: u32) -> String {
 
 fn main() {
     let result = with_context! {
-        new { Scale: 2, Locale: "en", Offset: 1 } { call!(caption(3)) }
+        new { Scale: 2, Locale: "en", Offset: 1 } { call!(Screen + Offset, caption(3)) }
     };
     assert_eq!(result, "en: 7");
 }
@@ -174,11 +174,11 @@ Try this in `main` from the first example.
 ```rust
 let values = with_context! {
     new { Scale: 2 } {
-        let before = call!(scaled(3));
+        let before = call!(Scale, scaled(3));
         let inside = with_context! {
-            merge { Scale: 4 } { call!(scaled(3)) }
+            merge { Scale: 4 } { call!(Scale, scaled(3)) }
         };
-        (before, inside, call!(scaled(3)))
+        (before, inside, call!(Scale, scaled(3)))
     }
 };
 assert_eq!(values, (6, 12, 6));
@@ -190,15 +190,14 @@ After the `merge` block, `Scale` is `2` again. Other keys keep their values insi
 
 #### Pass context to a closure parameter
 
-Mark the parameter that takes the closure with `#[context(Scale)]` and use `call!(body(3))` to pass the active `Scale` as an extra argument. Use `#[context_args]` to declare the closure’s schema and `with_context! { new … }` to open a context around the call. Use `#[context()]` to start the function with an empty context, then add bindings with `merge`. Use `ctx!(Scale, |value| { … })` to declare the closure’s schema in Rust. The value comes from the scope where the closure is called. [Context for closure parameters](crates/context/README.md#pass-context-to-a-callback)
+Write the closure’s parameter type with `ctx_args!` and create the closure with `ctx!`. `call!(Scale, body(3))` supplies the active `Scale` as an extra argument. Open a context around the call with `with_context!`, or put `#[context(Scale)]` on the function if it receives the binding from its caller. [Context for closure parameters](crates/context/README.md#pass-context-to-a-callback)
 
 ```rust
 use crate::keys::Scale;
-use otaru_context::{call, context_args, ctx, val, with_context};
+use otaru_context::{call, ctx, ctx_args, val, with_context};
 
-#[context_args]
-fn run(#[context(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
-    with_context! { new { Scale: 2 } { call!(body(3)) } }
+fn run(body: ctx_args!(Scale, impl FnOnce(u32) -> u32)) -> u32 {
+    with_context! { new { Scale: 2 } { call!(Scale, body(3)) } }
 }
 
 fn main() {
@@ -209,26 +208,53 @@ fn main() {
 
 #### Pass context to a closure stored in a struct
 
-Put `#[context_fields]` on the struct and `#[context(Scale)]` on the field. At `call!((job.body)(3))`, the closure receives `3` as `value` and reads the active `Scale` through `val!(Scale)`. [Closure field API](crates/context/README.md#pass-context-to-a-callback-field)
+Use `ctx_args!` in the field type. At `call!(Scale, (job.body)(3))`, the closure receives `3` as `value` and reads the active `Scale` through `val!(Scale)`. The function pointer in this example holds a closure without captures. [Closure field API](crates/context/README.md#pass-context-to-a-callback-field)
 
 ```rust
 use crate::keys::Scale;
-use otaru_context::{call, context_fields, ctx, val, with_context};
+use otaru_context::{call, ctx, ctx_args, val, with_context};
 
-#[context_fields]
 struct Job {
-    #[context(Scale)]
-    body: fn(u32) -> u32,
+    body: ctx_args!(Scale, fn(u32) -> u32),
 }
 
 fn main() {
     let job = Job { body: ctx!(Scale, |value| { value * val!(Scale) }) };
     let result = with_context! {
-        new { Scale: 2 } { call!((job.body)(3)) }
+        new { Scale: 2 } { call!(Scale, (job.body)(3)) }
     };
     assert_eq!(result, 6);
 }
 ```
+
+If the struct stores the closure as a type parameter `F`, declare a named bound with `ctx_trait!(trait Body = Scale, FnOnce(u32) -> u32)` and use `F: Body`. For an async closure parameter, use `ctx_args!(Scale, impl AsyncFnOnce(u32) -> u32)`, create the closure with `ctx!(Scale, async move |value| { … })`, and call it with `call!(Scale, body(3)).await`.
+
+### Context lifetimes
+
+When a function takes several references and returns one from the context, use `lifetimes(Key)` to name that key’s lifetime. Here `lifetimes(Locale)` adds `'locale` to the signature. The returned region borrows from `Locale` and stays valid after `prefix` goes out of scope.
+
+```rust
+use crate::keys::Locale;
+use otaru_context::{call, context, val, with_context};
+
+#[context(Locale, lifetimes(Locale))]
+fn locale_region(prefix: &str) -> Option<&'locale str> {
+    val!(Locale).strip_prefix(prefix)
+}
+
+fn main() {
+    let locale = String::from("en-US");
+    let region = with_context! {
+        new { Locale: locale.as_str() } {
+            let prefix = String::from("en-");
+            call!(Locale, locale_region(&prefix))
+        }
+    };
+    assert_eq!(region, Some("US"));
+}
+```
+
+Use `lifetimes(Locale = 'a)` to reuse a lifetime already declared in the signature. The option works for `Shared` and `Mutable` keys, including keys within a set. Use the same option in `ctx_args!` and `ctx_trait!` when a closure returns a context reference. [Context borrow examples](crates/context/README.md#return-a-context-borrow)
 
 <a id="share-context-with-another-macro"></a>
 
@@ -273,7 +299,7 @@ Create `app-macros` for the procedural macro and `app` to call it. In `app-macro
 proc-macro = true
 
 [dependencies]
-otaru = { version = "0.4", default-features = false, features = ["compiler"] }
+otaru = { version = "0.5", default-features = false, features = ["compiler"] }
 syn = { version = "3", features = ["full"] }
 ```
 
@@ -282,7 +308,7 @@ In `app/Cargo.toml`, add the macro crate and the expansion protocol.
 ```toml
 [dependencies]
 app-macros = { path = "../app-macros" }
-otaru-protocol = "0.4"
+otaru-protocol = "0.5"
 ```
 
 <a id="create-the-macro-crate"></a>
@@ -736,7 +762,7 @@ Reuse [the key and companion from the context setup](#declare-and-import-context
 
 ```toml
 [dependencies]
-otaru-context-dsl = { version = "0.4", features = ["support"] }
+otaru-context-dsl = { version = "0.5", features = ["support"] }
 ```
 
 Install the context plugins in `app-macros/src/lib.rs`. `install` registers `#Key` to read a value, `with_context` to override bindings inside a block, and `call` to pass active values to a function.
@@ -779,9 +805,9 @@ fn scaled(value: u32) -> u32 {
 
 fn main() {
     let values = custom_dsl!(context { Scale: 2 }, {
-        let original = call scaled(3);
-        let overridden = with_context { Scale: 4 } { call scaled(3) };
-        (original, overridden, call scaled(3))
+        let original = call(Scale) scaled(3);
+        let overridden = with_context { Scale: 4 } { call(Scale) scaled(3) };
+        (original, overridden, call(Scale) scaled(3))
     });
     assert_eq!(values, (6, 12, 6));
 }
@@ -789,16 +815,17 @@ fn main() {
 
 The `context { … }` header opens the first context. After the `with_context` block, `Scale` is back to its original value. [DSL context guide](crates/context-dsl/README.md) · [Full source example](examples/src/bin/context.rs)
 
+In `call(Scale) factory().run(3)`, `run` receives `Scale`. Use `(call(Scale) factory()).run(3)` when `factory` needs the context. Trailing `.await` and `?` operate on the selected call’s result.
+
 #### Give a closure its own context
 
-Add this function to `app/src/main.rs`. The parameter’s attribute declares the `Scale` binding to pass to `call body()`. The DSL header opens a context for that block.
+Add this function to `app/src/main.rs`. `ctx_args!` adds `Scale` to the parameter type. The DSL header opens a context, and `call(Scale) body()` passes the active value to the closure.
 
 ```rust
-use otaru_context::context_args;
+use otaru_context::ctx_args;
 
-#[context_args]
-fn run(#[context(Scale)] body: impl FnOnce() -> u32) -> u32 {
-    custom_dsl!(context { Scale: 8 }, { call body() })
+fn run(body: ctx_args!(Scale, impl FnOnce() -> u32)) -> u32 {
+    custom_dsl!(context { Scale: 8 }, { call(Scale) body() })
 }
 ```
 
@@ -807,6 +834,8 @@ In `main`, give the closure an explicit schema with `ctx(Scale)`. It reads the v
 ```rust
 assert_eq!(custom_dsl! { run(ctx(Scale) || { #Scale }) }, 8);
 ```
+
+An async closure uses `ctx(Scale) async move |value| { … }` and an `AsyncFn` family bound in its parameter type.
 
 #### Describe context effects in a plugin
 
@@ -844,7 +873,7 @@ fn scaled(value: u32) -> u32 {
 }
 
 let result = custom_dsl!(context { Scale: 2 }, {
-    call scaled(3)
+    call(Scale) scaled(3)
 });
 assert_eq!(result, 6);
 ```
@@ -859,7 +888,7 @@ assert_eq!(result, 6);
 
 ## Контекст
 
-Контекст — это набор типизированных значений, доступных внутри функции или блока. Функция объявляет нужные ключи в `#[context]`, а `call!` передаёт их значения из окружающего контекста.
+Контекст — это набор типизированных значений, доступных внутри функции или блока. Otaru предоставляет инструменты, которые упрощают объявление и передачу упорядоченных наборов аргументов функций.
 
 ### Объявление и импорт ключей контекста
 
@@ -875,7 +904,7 @@ assert_eq!(result, 6);
 
 ```toml
 [dependencies]
-otaru-context = "0.4"
+otaru-context = "0.5"
 ```
 
 Объявите первый ключ в `app-keys`. Тип привязки определяет, в каком виде функция получит значение ключа.
@@ -901,7 +930,7 @@ proc-macro = true
 
 [dependencies]
 app-keys = { path = "../app-keys" }
-otaru-context = { version = "0.4", default-features = false, features = ["key-macros"] }
+otaru-context = { version = "0.5", default-features = false, features = ["key-macros"] }
 ```
 
 В корне `app-macros/src/lib.rs` объявите макрос-компаньон. Он называется так же, как тип ключа. В этом примере для `Scale` создаётся `Scale!`.
@@ -923,7 +952,7 @@ declare_context_key!(Scale);
 [dependencies]
 app-keys = { path = "../app-keys" }
 app-macros = { path = "../app-macros" }
-otaru-context = "0.4"
+otaru-context = "0.5"
 ```
 
 В `app/src/main.rs` создайте модуль `keys` и переэкспортируйте в нём тип и компаньон. В любом модуле `app` строка `use crate::keys::Scale;` импортирует оба имени.
@@ -953,14 +982,14 @@ fn scaled(value: u32) -> u32 {
 fn main() {
     let result = with_context! {
         new { Scale: 2 } {
-            call!(scaled(3))
+            call!(Scale, scaled(3))
         }
     };
     assert_eq!(result, 6);
 }
 ```
 
-`#[context(Scale)]` добавляет обычный параметр типа `u32` в конец списка параметров `scaled`. `call!(scaled(3))` передаёт текущий `Scale` в этот параметр, поэтому в примере вызов эквивалентен `scaled(3, 2)`. Если нужного ключа нет, компилятор отклонит вызов. [Примеры контекста](crates/context/README.md)
+`#[context(Scale)]` добавляет обычный параметр типа `u32` в конец списка параметров `scaled`. `call!(Scale, scaled(3))` передаёт текущий `Scale` в этот параметр, поэтому в примере вызов эквивалентен `scaled(3, 2)`. Если нужного ключа нет, компилятор отклонит вызов. [Примеры контекста](crates/context/README.md)
 
 ### Соберите схему из ключей и наборов
 
@@ -982,7 +1011,7 @@ fn caption(value: u32) -> String {
 
 fn main() {
     let result = with_context! {
-        new { Scale: 2, Locale: "en", Offset: 1 } { call!(caption(3)) }
+        new { Scale: 2, Locale: "en", Offset: 1 } { call!(Screen + Offset, caption(3)) }
     };
     assert_eq!(result, "en: 7");
 }
@@ -1002,11 +1031,11 @@ fn main() {
 ```rust
 let values = with_context! {
     new { Scale: 2 } {
-        let before = call!(scaled(3));
+        let before = call!(Scale, scaled(3));
         let inside = with_context! {
-            merge { Scale: 4 } { call!(scaled(3)) }
+            merge { Scale: 4 } { call!(Scale, scaled(3)) }
         };
-        (before, inside, call!(scaled(3)))
+        (before, inside, call!(Scale, scaled(3)))
     }
 };
 assert_eq!(values, (6, 12, 6));
@@ -1018,15 +1047,14 @@ assert_eq!(values, (6, 12, 6));
 
 #### Передайте контекст лямбде
 
-Поставьте `#[context(Scale)]` на параметр, который принимает лямбду, и используйте `call!(body(3))`, чтобы передать текущее значение `Scale` дополнительным аргументом. Если контекст нужен только лямбде, поставьте `#[context_args]` на функцию и откройте контекст вокруг вызова через `with_context! { new … }`. Если нужен пустой контекст с начала функции, поставьте `#[context()]` и добавляйте привязки через `merge`. В обычном Rust схема лямбды задаётся явно через `ctx!(Scale, |value| { … })`. Значение берётся из контекста в месте её вызова. [Контекст в параметрах](crates/context/README.md#pass-context-to-a-callback)
+Опишите тип параметра через `ctx_args!`, а саму лямбду создайте через `ctx!`. Вызов `call!(Scale, body(3))` передаст активное значение `Scale` дополнительным аргументом. Откройте контекст вокруг вызова через `with_context!` или поставьте `#[context(Scale)]` на функцию, если она получает привязку от вызывающего кода. [Контекст в параметрах](crates/context/README.md#pass-context-to-a-callback)
 
 ```rust
 use crate::keys::Scale;
-use otaru_context::{call, context_args, ctx, val, with_context};
+use otaru_context::{call, ctx, ctx_args, val, with_context};
 
-#[context_args]
-fn run(#[context(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
-    with_context! { new { Scale: 2 } { call!(body(3)) } }
+fn run(body: ctx_args!(Scale, impl FnOnce(u32) -> u32)) -> u32 {
+    with_context! { new { Scale: 2 } { call!(Scale, body(3)) } }
 }
 
 fn main() {
@@ -1037,26 +1065,53 @@ fn main() {
 
 #### Передайте контекст лямбде в поле структуры
 
-Поставьте `#[context_fields]` на структуру и `#[context(Scale)]` на поле. При вызове `call!((job.body)(3))` лямбда получает `3` в параметр `value` и читает текущее значение `Scale` через `val!(Scale)`. [Подробнее о контексте в полях](crates/context/README.md#pass-context-to-a-callback-field)
+Укажите тип поля через `ctx_args!`. В вызове `call!(Scale, (job.body)(3))` лямбда получает `3` как `value` и читает активный `Scale` через `val!(Scale)`. Указатель на функцию в этом примере хранит лямбду без захватов. [Контекст в полях](crates/context/README.md#pass-context-to-a-callback-field)
 
 ```rust
 use crate::keys::Scale;
-use otaru_context::{call, context_fields, ctx, val, with_context};
+use otaru_context::{call, ctx, ctx_args, val, with_context};
 
-#[context_fields]
 struct Job {
-    #[context(Scale)]
-    body: fn(u32) -> u32,
+    body: ctx_args!(Scale, fn(u32) -> u32),
 }
 
 fn main() {
     let job = Job { body: ctx!(Scale, |value| { value * val!(Scale) }) };
     let result = with_context! {
-        new { Scale: 2 } { call!((job.body)(3)) }
+        new { Scale: 2 } { call!(Scale, (job.body)(3)) }
     };
     assert_eq!(result, 6);
 }
 ```
+
+Если структура хранит лямбду как параметр типа `F`, объявите именованное ограничение через `ctx_trait!(trait Body = Scale, FnOnce(u32) -> u32)` и укажите `F: Body`. Для асинхронной лямбды задайте тип параметра через `ctx_args!(Scale, impl AsyncFnOnce(u32) -> u32)`, создайте лямбду через `ctx!(Scale, async move |value| { … })` и вызовите её через `call!(Scale, body(3)).await`.
+
+### Лайфтаймы контекста
+
+Если функция принимает несколько ссылок и возвращает ссылку из контекста, задайте имя её лайфтайма через `lifetimes(Key)`. Здесь `lifetimes(Locale)` добавляет `'locale` в сигнатуру. Результат заимствуется из `Locale` и остаётся доступен после выхода `prefix` из области видимости.
+
+```rust
+use crate::keys::Locale;
+use otaru_context::{call, context, val, with_context};
+
+#[context(Locale, lifetimes(Locale))]
+fn locale_region(prefix: &str) -> Option<&'locale str> {
+    val!(Locale).strip_prefix(prefix)
+}
+
+fn main() {
+    let locale = String::from("en-US");
+    let region = with_context! {
+        new { Locale: locale.as_str() } {
+            let prefix = String::from("en-");
+            call!(Locale, locale_region(&prefix))
+        }
+    };
+    assert_eq!(region, Some("US"));
+}
+```
+
+Чтобы использовать уже объявленный в сигнатуре лайфтайм, напишите `lifetimes(Locale = 'a)`. Опция работает с ключами `Shared` и `Mutable`, в том числе внутри наборов. Если ссылку из контекста возвращает лямбда, эту же опцию можно указать в `ctx_args!` или `ctx_trait!`. [Примеры заимствования из контекста](crates/context/README.md#return-a-context-borrow)
 
 <a id="передайте-контекст-другому-макросу"></a>
 
@@ -1102,7 +1157,7 @@ fn main() {
 proc-macro = true
 
 [dependencies]
-otaru = { version = "0.4", default-features = false, features = ["compiler"] }
+otaru = { version = "0.5", default-features = false, features = ["compiler"] }
 syn = { version = "3", features = ["full"] }
 ```
 
@@ -1111,7 +1166,7 @@ syn = { version = "3", features = ["full"] }
 ```toml
 [dependencies]
 app-macros = { path = "../app-macros" }
-otaru-protocol = "0.4"
+otaru-protocol = "0.5"
 ```
 
 <a id="создайте-крейт-макроса"></a>
@@ -1565,7 +1620,7 @@ fn main() {
 
 ```toml
 [dependencies]
-otaru-context-dsl = { version = "0.4", features = ["support"] }
+otaru-context-dsl = { version = "0.5", features = ["support"] }
 ```
 
 Подключите плагины контекста в `app-macros/src/lib.rs`. Функция `install` добавляет `#Key` для чтения значения, `with_context` для переопределения значений внутри блока и `call` для передачи активных значений в функцию.
@@ -1608,9 +1663,9 @@ fn scaled(value: u32) -> u32 {
 
 fn main() {
     let values = custom_dsl!(context { Scale: 2 }, {
-        let original = call scaled(3);
-        let overridden = with_context { Scale: 4 } { call scaled(3) };
-        (original, overridden, call scaled(3))
+        let original = call(Scale) scaled(3);
+        let overridden = with_context { Scale: 4 } { call(Scale) scaled(3) };
+        (original, overridden, call(Scale) scaled(3))
     });
     assert_eq!(values, (6, 12, 6));
 }
@@ -1618,16 +1673,17 @@ fn main() {
 
 Заголовок `context { … }` открывает первый контекст. После выхода из блока `with_context` значение `Scale` восстанавливается. [Руководство по контексту в DSL](crates/context-dsl/README.md) · [Исходники полного примера](examples/src/bin/context.rs)
 
+В цепочке `call(Scale) factory().run(3)` значение `Scale` получает `run`. Если контекст нужен `factory`, напишите `(call(Scale) factory()).run(3)`. Завершающие `.await` и `?` применяются к результату выбранного вызова.
+
 #### Задайте лямбде свою схему контекста
 
-Добавьте эту функцию в `app/src/main.rs`. Атрибут на параметре объявляет ключ `Scale`, который передаётся при вызове через `call body()`. Заголовок DSL открывает контекст для этого блока.
+Добавьте эту функцию в `app/src/main.rs`. `ctx_args!` дописывает тип `Scale` к сигнатуре параметра. Заголовок DSL открывает контекст, а `call(Scale) body()` передаёт активное значение лямбде.
 
 ```rust
-use otaru_context::context_args;
+use otaru_context::ctx_args;
 
-#[context_args]
-fn run(#[context(Scale)] body: impl FnOnce() -> u32) -> u32 {
-    custom_dsl!(context { Scale: 8 }, { call body() })
+fn run(body: ctx_args!(Scale, impl FnOnce() -> u32)) -> u32 {
+    custom_dsl!(context { Scale: 8 }, { call(Scale) body() })
 }
 ```
 
@@ -1636,6 +1692,8 @@ fn run(#[context(Scale)] body: impl FnOnce() -> u32) -> u32 {
 ```rust
 assert_eq!(custom_dsl! { run(ctx(Scale) || { #Scale }) }, 8);
 ```
+
+Для асинхронной лямбды напишите `ctx(Scale) async move |value| { … }` и укажите в типе параметра ограничение из семейства `AsyncFn`.
 
 #### Опишите эффекты контекста в плагине
 

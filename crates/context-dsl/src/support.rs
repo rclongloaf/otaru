@@ -55,18 +55,15 @@ macro_rules! __otaru_start_block {
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __otaru_context_probe {
+macro_rules! __otaru_schema_probe {
     (payload { target [$($target:tt)+] wire $wire:tt } then $next:tt state $state:tt) => {
         $($target)+! {
-            @context_schema v1 then [$crate::__otaru_context_probe]
+            @context_keys v2 then [$crate::__otaru_schema_probe]
             state { wire $wire then $next state $state }
         }
     };
-    (state { wire $wire:tt then $next:tt state $state:tt }
-     answer { required $required:tt arguments $arguments:tt }) => {
-        $crate::__otaru_contains_key! {
-            key $wire keys $required then $next state $state
-        }
+    (state { wire $wire:tt then $next:tt state $state:tt } answer [$(($key:tt $layout:ident))*]) => {
+        $crate::__otaru_contains_key! { key $wire keys [$($key)*] then $next state $state }
     };
 }
 
@@ -97,19 +94,6 @@ macro_rules! __otaru_unshadowed_key_use {
     };
     (result error $error:tt state { usage $usage:tt then [$($next:tt)+] state $state:tt }) => {
         $($next)+! { result error $error state $state }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __otaru_invoke {
-    (payload { target [$($target:tt)+] function $function:tt render $render:tt args [$($args:tt)*] }) => {
-        $($target)+! {
-            @context_invoke then [$crate::__otaru_invoke_with_context]
-            state {
-                function $function args [$($crate::__otaru_render_plan! { render $render plan $args },)*] at $function
-            }
-        }
     };
 }
 

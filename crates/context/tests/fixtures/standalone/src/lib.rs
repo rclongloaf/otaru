@@ -130,27 +130,25 @@ mod tests {
     }
 
     #[test]
-    fn context_args_allows_an_explicit_new_context() {
-        #[otaru_context::context_args]
-        fn run(#[otaru_context::context(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
+    fn callback_with_an_explicit_new_context() {
+        fn run(body: otaru_context::ctx_args!(Scale, impl FnOnce(u32) -> u32)) -> u32 {
             with_context! { new { Scale: 8 } {
                 let ordinary = {
                     let body = |amount: u32| amount * 2;
                     body(3)
                 };
-                ordinary + call!(body(3))
+                ordinary + call!(Scale, body(3))
             } }
         }
 
         assert_eq!(run(|amount, scale| amount * scale), 30);
-        assert_eq!(call!(run(|amount, scale| amount * scale)), 30);
     }
 
     #[test]
     fn empty_function_context_allows_merge_for_a_callback() {
         #[context()]
-        fn run(#[context(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
-            with_context! { merge { Scale: 8 } { call!(body(3)) } }
+        fn run(body: otaru_context::ctx_args!(Scale, impl FnOnce(u32) -> u32)) -> u32 {
+            with_context! { merge { Scale: 8 } { call!(Scale, body(3)) } }
         }
 
         assert_eq!(run(|amount, scale| amount * scale), 24);

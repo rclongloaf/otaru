@@ -24,14 +24,13 @@ macro_rules! val {
     };
 }
 
-/// Call a `#[context]` function with bindings from the active context.
+/// Append bindings from an explicit schema to a call.
 ///
-/// Pass a function call such as `call!(math::scaled(3))`. The macro appends
-/// one Rust argument per context key in the function's schema.
+/// For example, `call!(Scale, math::scaled(3))` appends the active `Scale`.
 #[macro_export]
 macro_rules! call {
     ($($call:tt)*) => {
-        $crate::__otaru_expand_call! { support [$crate] call [$($call)*] }
+        $crate::__otaru_expand_call! { support [$crate] [$($call)*] }
     };
 }
 
@@ -46,15 +45,22 @@ macro_rules! ctx {
     };
 }
 
-#[doc(hidden)]
+/// Append a context schema to a callable type, as in `ctx_args!(Set, impl FnOnce(u32))`.
+/// Use `lifetimes(Key)` after the schema to name a context reference's lifetime.
+/// Async callbacks can use a bound such as `impl AsyncFnOnce(u32)`.
 #[macro_export]
-macro_rules! __otaru_invoke_with_context {
-    (state { function [$($function:tt)+] args [$($arg:expr),* $(,)?] at $site:tt }
-     required [$(($key:tt $name:tt))*]) => {
-        $($function)+(
-            $($arg,)*
-            $($crate::__otaru_read_context_argument! { key $key name $name at $site },)*
-        )
+macro_rules! ctx_args {
+    ($($input:tt)*) => {
+        $crate::__otaru_expand_ctx_args! { support [$crate] [$($input)*] }
+    };
+}
+
+/// Declare a named callable bound, as in `ctx_trait!(pub trait Body = Set, Fn(u32) + Send)`.
+/// Named lifetimes and async callable bounds use the same syntax as [`ctx_args!`].
+#[macro_export]
+macro_rules! ctx_trait {
+    ($($input:tt)*) => {
+        $crate::__otaru_expand_ctx_trait! { support [$crate] [$($input)*] }
     };
 }
 

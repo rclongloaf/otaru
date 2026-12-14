@@ -13,10 +13,8 @@ use syn::{
     Attribute,
     Block,
     Expr,
-    ExprCall,
     Ident,
     Item,
-    Local,
     Macro,
     Meta,
     Path,
@@ -33,6 +31,7 @@ use syn::{
 use super::{
     ContextCompile,
     ContextEffects,
+    ContextInvocation,
     ContextKeyRef,
     ContextUse,
     Overlay,
@@ -40,42 +39,30 @@ use super::{
 use otaru_engine::{
     CompileContext,
     FragmentSyntax,
-    LexicalBindings,
     OperationInfo,
     Predicate,
     binding_name,
     configuration_attributes,
     expression_attributes,
-    pattern_names,
 };
 
 impl ContextCompile for CompileContext<'_> {
-    /// Analyze uses of the currently visible binding. Companion macro queries
-    /// stay deferred until the compiler resolves the invocation path.
+    /// Analyze uses of the currently visible binding. Schema queries stay
+    /// deferred until the compiler resolves their key and set paths.
     fn context_use(&self, expr: &Expr, key: &ContextKeyRef) -> Predicate {
-        self.context_use_in(expr, key, &[], &[])
+        self.context_use_in(expr, key, &[])
     }
 
-    /// The caller can supply bindings and attributes from the enclosing AST node
-    /// when querying a fragment such as a match arm or loop body.
+    /// Include configuration attributes from an enclosing AST node such as a match arm.
     fn context_use_in(
         &self,
         expr: &Expr,
         key: &ContextKeyRef,
-        bound: &[Ident],
         attributes: &[Attribute],
     ) -> Predicate {
         let id = key.id();
         let literal = wire_tokens(id);
-        analyze(
-            self,
-            expr,
-            Some(id),
-            quote!(#literal),
-            &[],
-            bound,
-            attributes,
-        )
+        analyze(self, expr, Some(id), quote!(#literal), &[], attributes)
     }
 }
 
@@ -89,15 +76,7 @@ pub(super) fn capture_plan(
         label: None,
         block: block.clone(),
     });
-    let test = analyze(
-        cx,
-        &expr,
-        None,
-        quote!([@ context_wire]),
-        excluded,
-        &[],
-        &[],
-    );
+    let test = analyze(cx, &expr, None, quote!([@ context_wire]), excluded, &[]);
     if test.known_value() == Some(false) {
         return quote!([]);
     }
@@ -116,7 +95,6 @@ fn analyze(
     id: Option<WireId>,
     wire: TokenStream,
     excluded: &[WireId],
-    bound: &[Ident],
     attributes: &[Attribute],
 ) -> Predicate {
     let mut visitor = Uses {
@@ -125,11 +103,6 @@ fn analyze(
         wire,
         excluded,
         uses: Predicate::default(),
-        names: {
-            let mut scope = LexicalBindings::default();
-            scope.enter(bound);
-            scope
-        },
         imports: Vec::new(),
     };
     visitor.visit_expr(expr);
@@ -143,7 +116,6 @@ struct Uses<'a, 'engine> {
     wire: TokenStream,
     excluded: &'a [WireId],
     uses: Predicate,
-    names: LexicalBindings,
     imports: Vec<Imports>,
 }
 
@@ -216,32 +188,10 @@ impl Uses<'_, '_> {
         }
     }
 
-    fn condition(&mut self, expression: &Expr) {
-        match expression {
-            Expr::Let(value) => {
-                self.visit_expr(&value.expr);
-                let mut names = Vec::new();
-                pattern_names(&value.pat, &mut names);
-                self.names.bind(&names, Vec::new());
-            }
-            Expr::Binary(value) if otaru_engine::is_let_chain(value) => {
-                self.condition(&value.left);
-                self.condition(&value.right);
-            }
-            _ => self.visit_expr(expression),
-        }
-    }
-
     fn subexpression(&mut self, visit: impl FnOnce(&mut Self)) -> Predicate {
         let enclosing = std::mem::take(&mut self.uses);
         visit(self);
         std::mem::replace(&mut self.uses, enclosing)
-    }
-
-    fn with_names(&mut self, names: Vec<Ident>, visit: impl FnOnce(&mut Self)) {
-        self.names.enter(&names);
-        visit(self);
-        self.names.leave();
     }
 
     fn with_configuration(&self, uses: Predicate, attrs: &[Attribute]) -> Predicate {
@@ -267,33 +217,17 @@ impl Uses<'_, '_> {
         }
     }
 
-    fn record_call(&mut self, call: &ExprCall, probe: syn::Path) {
-        let Expr::Path(path) = call.func.as_ref() else {
-            return;
-        };
-        let mut target = path.path.clone();
-        for segment in &mut target.segments {
-            segment.arguments = syn::PathArguments::None;
-        }
-        for argument in &call.args {
-            self.visit_expr(argument);
-        }
-        let wire = &self.wire;
-        let make_probe = |target: &Path| {
-            let payload = quote!(target [#target] wire #wire);
-            let identity = quote!(#probe #target #wire).to_string();
-            Predicate::test_once(probe.clone(), payload, identity)
-        };
-        let resolved = self.resolve_target(&target, &mut HashSet::new(), &make_probe);
-        self.uses.or(resolved);
+    fn key_matches_path(&self, path: &Path) -> Predicate {
+        self.matches_path(path, "__otaru_key_probe")
     }
 
-    fn key_matches_path(&self, path: &Path) -> Predicate {
+    fn matches_path(&self, path: &Path, probe: &str) -> Predicate {
         let engine = self.compiler.engine();
+        let probe = syn::Ident::new(probe, proc_macro2::Span::call_site());
         let result = (|| {
             let support = super::support_path(engine)?;
             let wire = &self.wire;
-            let probe: Path = parse_quote!(#support::__otaru_key_probe);
+            let probe: Path = parse_quote!(#support::#probe);
             Ok(self.resolve_target(path, &mut HashSet::new(), &|target| {
                 let payload = quote!(target [#target] wire #wire);
                 Predicate::test_once(
@@ -430,8 +364,9 @@ impl Uses<'_, '_> {
             if layer.glob {
                 let error = syn::Error::new_spanned(
                     target,
-                    "qualify this DSL call or import it explicitly to resolve its metadata outside the block",
-                ).into_compile_error();
+                    "use a full path or an explicit import for this context key or set",
+                )
+                .into_compile_error();
                 fallback = Some(Predicate::error(error));
                 break;
             }
@@ -467,29 +402,16 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
         if has_imports {
             self.imports.push(imports);
         }
-        self.with_names(Vec::new(), |this| {
-            for stmt in &block.stmts {
-                this.visit_stmt(stmt);
-            }
-        });
+        for stmt in &block.stmts {
+            self.visit_stmt(stmt);
+        }
         if has_imports {
             self.imports.pop();
         }
     }
 
-    fn visit_local(&mut self, local: &'ast Local) {
-        self.include_configured(&local.attrs, |this| {
-            if let Some(init) = &local.init {
-                this.visit_expr(&init.expr);
-                if let Some((_, diverge)) = &init.diverge {
-                    this.visit_expr(diverge);
-                }
-            }
-        });
-        let mut names = Vec::new();
-        pattern_names(&local.pat, &mut names);
-        self.names
-            .bind(&names, configuration_attributes(&local.attrs));
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        self.include_configured(&local.attrs, |this| visit::visit_local(this, local));
     }
 
     fn visit_stmt_macro(&mut self, value: &'ast syn::StmtMacro) {
@@ -498,48 +420,12 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
 
     fn visit_item(&mut self, _: &'ast Item) {}
 
-    fn visit_expr_closure(&mut self, value: &'ast syn::ExprClosure) {
-        let mut names = Vec::new();
-        for pat in &value.inputs {
-            pattern_names(pat, &mut names);
-        }
-        self.with_names(names, |this| this.visit_expr(&value.body));
-    }
-
-    fn visit_expr_if(&mut self, value: &'ast syn::ExprIf) {
-        self.with_names(Vec::new(), |this| {
-            this.condition(&value.cond);
-            this.visit_block(&value.then_branch);
-        });
-        if let Some((_, other)) = &value.else_branch {
-            self.visit_expr(other);
-        }
-    }
-
     fn visit_arm(&mut self, arm: &'ast Arm) {
-        self.include_configured(&arm.attrs, |this| {
-            let mut names = Vec::new();
-            pattern_names(&arm.pat, &mut names);
-            this.with_names(names, |this| visit::visit_arm(this, arm));
-        });
+        self.include_configured(&arm.attrs, |this| visit::visit_arm(this, arm));
     }
 
     fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
         self.include_configured(&field.attrs, |this| this.visit_expr(&field.expr));
-    }
-
-    fn visit_expr_for_loop(&mut self, value: &'ast syn::ExprForLoop) {
-        self.visit_expr(&value.expr);
-        let mut names = Vec::new();
-        pattern_names(&value.pat, &mut names);
-        self.with_names(names, |this| this.visit_block(&value.body));
-    }
-
-    fn visit_expr_while(&mut self, value: &'ast syn::ExprWhile) {
-        self.with_names(Vec::new(), |this| {
-            this.condition(&value.cond);
-            this.visit_block(&value.body);
-        });
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
@@ -549,14 +435,14 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
         match operation.annotation::<ContextUse>() {
             Some(ContextUse::Read(path)) => self.uses.or(self.key_matches_path(path)),
             Some(ContextUse::Call) => {
-                if let Some(call) = operation.data::<ExprCall>() {
-                    match super::support_path(self.compiler.engine()) {
-                        Ok(support) => {
-                            self.record_call(call, parse_quote!(#support::__otaru_context_probe))
-                        }
-                        Err(error) => self.uses.or(Predicate::error(error.into_compile_error())),
-                    }
+                let invocation = operation
+                    .data::<ContextInvocation>()
+                    .expect("context call metadata");
+                for term in &invocation.schema {
+                    self.uses
+                        .or(self.matches_path(term, "__otaru_schema_probe"));
                 }
+                self.visit_fragments(&operation);
             }
             Some(ContextUse::Lambda) => {}
             Some(ContextUse::Overlay) => {
@@ -601,15 +487,9 @@ impl Uses<'_, '_> {
                         )
                     }),
             );
-            let mut names = Vec::new();
-            for pattern in &fragment.bindings {
-                pattern_names(pattern, &mut names);
-            }
-            self.with_names(names, |this| {
-                this.unless_shadowed(shadows, |this| match &fragment.syntax {
-                    FragmentSyntax::Expression(expr) => this.visit_expr(expr),
-                    FragmentSyntax::Block(block) => this.visit_block(block),
-                });
+            self.unless_shadowed(shadows, |this| match &fragment.syntax {
+                FragmentSyntax::Expression(expr) => this.visit_expr(expr),
+                FragmentSyntax::Block(block) => this.visit_block(block),
             });
         }
         self.uses.or(reads);

@@ -332,8 +332,13 @@ impl<'a> CompileContext<'a> {
         Ok(self.lowered_block(&block))
     }
 
+    /// Lower an expression while preserving its Rust syntax position.
+    pub fn lower_expression(&mut self, expr: Expr) -> Result<Expr> {
+        self.lower_fragment(|cx| cx.fold_expr(expr))
+    }
+
     pub fn expression_plan(&mut self, expr: Expr) -> Result<Plan> {
-        let expr = self.lower_fragment(|cx| cx.fold_expr(expr))?;
+        let expr = self.lower_expression(expr)?;
         Ok(self.lowered_expression(&expr))
     }
 

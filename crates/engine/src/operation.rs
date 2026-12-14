@@ -105,19 +105,44 @@ impl<T: 'static> Operation<T> {
     }
 }
 
-struct CallArguments;
+type AppendArgument = fn(&dyn Any, Expr) -> Box<dyn Any>;
+struct CallArguments(AppendArgument);
+
+/// Parsed call data that accepts arguments appended by a suffix plugin.
+pub trait CallOperation: Clone + 'static {
+    fn append_argument(&mut self, argument: Expr);
+}
+
+impl<T: CallOperation> Operation<T> {
+    /// Allow a suffix to append arguments while preserving the operation's data and metadata.
+    pub fn with_call_arguments(self) -> Self {
+        self.annotate(CallArguments(|data, argument| {
+            let mut call = data
+                .downcast_ref::<T>()
+                .expect("call operation type")
+                .clone();
+            call.append_argument(argument);
+            Box::new(call)
+        }))
+    }
+}
+
+impl CallOperation for ExprCall {
+    fn append_argument(&mut self, argument: Expr) {
+        self.args.push(argument);
+    }
+}
 
 impl Operation<ExprCall> {
     /// Build an operation that accepts arguments appended by suffix plugins.
     pub fn call(call: ExprCall) -> Self {
-        let fragments = call
-            .args
-            .iter()
+        let fragments = std::iter::once(call.func.as_ref())
+            .chain(call.args.iter())
             .map(Fragment::expression)
             .collect::<Vec<_>>();
         Self::new(call)
             .with_fragments(fragments)
-            .annotate(CallArguments)
+            .with_call_arguments()
     }
 }
 
@@ -128,19 +153,12 @@ pub struct OperationInfo {
 }
 
 impl OperationInfo {
-    pub(crate) fn call_target(&self) -> Option<&Expr> {
-        self.annotation::<CallArguments>()?;
-        self.data::<ExprCall>().map(|call| call.func.as_ref())
-    }
-
     pub(crate) fn append_call_argument(&self, argument: Expr) -> Option<Self> {
-        self.annotation::<CallArguments>()?;
-        let mut call = self.data::<ExprCall>()?.clone();
+        let append = self.annotation::<CallArguments>()?.0;
         let mut fragments = self.fragments.clone();
         fragments.push(Fragment::expression(&argument));
-        call.args.push(argument);
         Some(Self {
-            data: Box::new(call),
+            data: append(self.data.as_ref(), argument),
             fragments,
             metadata: Rc::clone(&self.metadata),
         })

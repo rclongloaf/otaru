@@ -1,9 +1,6 @@
 //! Typed context overrides and the macros that declare, read, and pass context keys.
 #![forbid(unsafe_code)]
 
-#[doc(hidden)]
-#[path = "field.rs"]
-pub mod __field;
 mod binding;
 mod identity;
 #[cfg(feature = "key-macros")]
@@ -87,28 +84,27 @@ mod support;
 pub use otaru_context_macros::{
     __otaru_capture_records,
     __otaru_contains_key,
-    __otaru_context_args_for_facade,
-    __otaru_context_fields_for_facade,
     __otaru_context_for_facade,
     __otaru_context_key_for_facade,
     __otaru_define_context_set,
     __otaru_expand_call,
     __otaru_expand_context_scope,
     __otaru_expand_ctx,
+    __otaru_expand_ctx_args,
+    __otaru_expand_ctx_trait,
     __otaru_expand_key,
     __otaru_install_context,
     __otaru_merge_records,
-    __otaru_project_field_context,
     __otaru_read_by_id,
+    __otaru_resume_call,
     __otaru_resume_context,
     __otaru_resume_ctx,
-    __otaru_resume_fields,
+    __otaru_resume_ctx_args,
+    __otaru_resume_ctx_trait,
 };
 #[cfg(feature = "support")]
 pub use otaru_context_macros::{
     context,
-    context_args,
-    context_fields,
     context_key,
 };
 

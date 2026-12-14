@@ -1,11 +1,12 @@
 //! A function-level context schema shared by Otaru block macros.
 #![forbid(unsafe_code)]
 
+mod call;
 mod callback;
 mod closure;
-mod fields;
 mod function;
 mod key;
+mod lifetimes;
 mod schema;
 mod scoped;
 
@@ -13,12 +14,11 @@ use proc_macro::TokenStream;
 
 /// Append the context keys in `#[context(Key + Set)]` as Rust parameters.
 ///
-/// A parameter annotated with `#[context(Key + Set)]` receives its own
-/// context arguments when invoked through `call!`. Use `#[context_args]` if
-/// only the callback parameters need context.
-///
-/// The function body can use any block macro that requests its bindings
+/// Apply this to a function, method, or trait method declaration. The body
+/// can use any block macro that requests its bindings
 /// through `otaru_context::with_current_context!`.
+/// In `#[context(Set, lifetimes(Key))]`, the `Key` reference receives a named
+/// lifetime derived from its path. Use `lifetimes(Key = 'a)` for an existing lifetime.
 /// Use `#[context(support = path::to::context, Key + Set)]` to specify the
 /// support path when the default dependency name is unavailable.
 /// Use `facade = path` after the support option if the dialect's host macro
@@ -30,26 +30,6 @@ pub fn context(args: TokenStream, item: TokenStream) -> TokenStream {
         item.into(),
         syn::parse_quote!(::otaru_context),
     ))
-}
-
-/// Declare context schemas for callback parameters without opening a context.
-///
-/// Open a scope with `with_context! { new … }` around the callback invocation.
-/// Use `#[context()]` to open an empty context for the entire function.
-#[proc_macro_attribute]
-pub fn context_args(args: TokenStream, item: TokenStream) -> TokenStream {
-    finish(function::start_args(
-        args.into(),
-        item.into(),
-        syn::parse_quote!(::otaru_context),
-    ))
-}
-
-/// Declare context schemas for callback fields annotated with `#[context(...)]`.
-/// Invoke a field with `call!((job.body)(3))`.
-#[proc_macro_attribute]
-pub fn context_fields(args: TokenStream, item: TokenStream) -> TokenStream {
-    finish(fields::start(args.into(), item.into()))
 }
 
 /// Implement the context key trait for a marker type.
@@ -93,38 +73,6 @@ pub fn __otaru_context_for_facade(args: TokenStream, item: TokenStream) -> Token
 }
 
 #[doc(hidden)]
-#[proc_macro_attribute]
-pub fn __otaru_context_args_for_facade(args: TokenStream, item: TokenStream) -> TokenStream {
-    finish(function::start_args(
-        args.into(),
-        item.into(),
-        syn::parse_quote!(::otaru::__context_support),
-    ))
-}
-
-#[doc(hidden)]
-#[proc_macro_attribute]
-pub fn __otaru_context_fields_for_facade(args: TokenStream, item: TokenStream) -> TokenStream {
-    finish(fields::start_with_support(
-        args.into(),
-        item.into(),
-        syn::parse_quote!(::otaru::__context_support),
-    ))
-}
-
-#[doc(hidden)]
-#[proc_macro]
-pub fn __otaru_resume_fields(input: TokenStream) -> TokenStream {
-    finish(fields::resume(input.into()))
-}
-
-#[doc(hidden)]
-#[proc_macro]
-pub fn __otaru_project_field_context(input: TokenStream) -> TokenStream {
-    finish(fields::project_context(input.into()))
-}
-
-#[doc(hidden)]
 #[proc_macro]
 pub fn __otaru_resume_context(input: TokenStream) -> TokenStream {
     finish(function::resume(input.into()))
@@ -145,7 +93,37 @@ pub fn __otaru_resume_ctx(input: TokenStream) -> TokenStream {
 #[doc(hidden)]
 #[proc_macro]
 pub fn __otaru_expand_call(input: TokenStream) -> TokenStream {
-    finish(function::expand_call(input.into()))
+    finish(call::expand(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_resume_call(input: TokenStream) -> TokenStream {
+    finish(call::resume(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_expand_ctx_args(input: TokenStream) -> TokenStream {
+    finish(callback::expand_args(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_resume_ctx_args(input: TokenStream) -> TokenStream {
+    finish(callback::resume_args(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_expand_ctx_trait(input: TokenStream) -> TokenStream {
+    finish(callback::expand_trait(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_resume_ctx_trait(input: TokenStream) -> TokenStream {
+    finish(callback::resume_trait(input.into()))
 }
 
 #[doc(hidden)]

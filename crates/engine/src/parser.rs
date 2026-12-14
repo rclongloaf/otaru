@@ -57,6 +57,39 @@ use crate::{
     operation::RegisteredOperation,
 };
 
+fn path_or_macro_tokens(input: ParseStream<'_>) -> Result<TokenStream> {
+    let mut tokens = input.parse::<syn::ExprPath>()?.into_token_stream();
+    if input.peek(Token![!]) && !input.peek(Token![!=]) {
+        input.parse::<Token![!]>()?.to_tokens(&mut tokens);
+        input.parse::<Group>()?.to_tokens(&mut tokens);
+    }
+    Ok(tokens)
+}
+
+fn postfix_tokens(input: ParseStream<'_>) -> Result<Option<TokenStream>> {
+    let tokens = if input.peek(syn::token::Paren) || input.peek(syn::token::Bracket) {
+        input.parse::<TokenTree>()?.into_token_stream()
+    } else if input.peek(Token![.]) && !input.peek(Token![..]) {
+        let mut tokens = input.parse::<Token![.]>()?.into_token_stream();
+        if input.peek(syn::LitInt) || input.peek(syn::LitFloat) {
+            input.parse::<TokenTree>()?.to_tokens(&mut tokens);
+        } else {
+            input.call(Ident::parse_any)?.to_tokens(&mut tokens);
+        }
+        if input.peek(Token![::]) && input.peek3(Token![<]) {
+            input
+                .parse::<syn::AngleBracketedGenericArguments>()?
+                .to_tokens(&mut tokens);
+        }
+        tokens
+    } else if input.peek(Token![?]) {
+        input.parse::<Token![?]>()?.into_token_stream()
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(tokens))
+}
+
 #[derive(Clone)]
 pub struct ParsedBlock {
     pub(crate) block: Block,
@@ -313,10 +346,46 @@ impl<'a> ParseContext<'a> {
         Ok(resolved)
     }
 
+    /// Read a Rust postfix expression through its last call. Trailing accesses,
+    /// `.await`, `?`, and DSL suffixes stay in the enclosing expression.
+    pub fn call_chain(&self, input: ParseStream<'_>) -> Result<Option<TokenStream>> {
+        let fork = input.fork();
+        let mut tokens = if fork.peek(syn::token::Paren) || fork.peek(syn::token::Bracket) {
+            fork.parse::<Group>()?.into_token_stream()
+        } else if let Ok(tokens) = path_or_macro_tokens(&fork) {
+            tokens
+        } else {
+            return Ok(None);
+        };
+
+        let mut postfixes = Vec::new();
+        let mut last_call = None;
+        loop {
+            let is_call = fork.peek(syn::token::Paren);
+            let Some(postfix) = postfix_tokens(&fork)? else {
+                break;
+            };
+            postfixes.push(postfix);
+            if is_call {
+                last_call = Some((fork.fork(), postfixes.len()));
+            }
+        }
+        let Some((end, len)) = last_call else {
+            return Ok(None);
+        };
+        input.advance_to(&end);
+        tokens.extend(postfixes.into_iter().take(len).flatten());
+        Ok(Some(tokens))
+    }
+
     /// Parse the operand of an argument suffix. Binary expressions can be
     /// grouped explicitly to keep the operator inside the argument.
     pub fn suffix_argument(&self, input: ParseStream<'_>) -> Result<Expr> {
-        if input.peek(Token![|]) || input.peek(Token![move]) {
+        if input.peek(Token![|])
+            || input.peek(Token![move])
+            || (input.peek(Token![async])
+                && (input.peek2(Token![|]) || input.peek2(Token![move]) && input.peek3(Token![|])))
+        {
             return self.closure(input).map(Expr::Closure);
         }
         if input.peek(Token![&])
@@ -342,34 +411,10 @@ impl<'a> ParseContext<'a> {
         {
             input.parse::<TokenTree>()?.into_token_stream()
         } else {
-            let path: syn::ExprPath = input.parse()?;
-            let mut tokens = path.into_token_stream();
-            if input.peek(Token![!]) && !input.peek(Token![!=]) {
-                input.parse::<Token![!]>()?.to_tokens(&mut tokens);
-                input.parse::<Group>()?.to_tokens(&mut tokens);
-            }
-            tokens
+            path_or_macro_tokens(input)?
         };
-        loop {
-            if input.peek(syn::token::Paren) || input.peek(syn::token::Bracket) {
-                input.parse::<TokenTree>()?.to_tokens(&mut tokens);
-            } else if input.peek(Token![.]) && !input.peek(Token![..]) {
-                input.parse::<Token![.]>()?.to_tokens(&mut tokens);
-                if input.peek(syn::LitInt) {
-                    input.parse::<syn::LitInt>()?.to_tokens(&mut tokens);
-                } else {
-                    input.call(Ident::parse_any)?.to_tokens(&mut tokens);
-                }
-                if input.peek(Token![::]) && input.peek3(Token![<]) {
-                    input
-                        .parse::<syn::AngleBracketedGenericArguments>()?
-                        .to_tokens(&mut tokens);
-                }
-            } else if input.peek(Token![?]) {
-                input.parse::<Token![?]>()?.to_tokens(&mut tokens);
-            } else {
-                break;
-            }
+        while let Some(postfix) = postfix_tokens(input)? {
+            tokens.extend(postfix);
         }
         self.expression(tokens)
     }

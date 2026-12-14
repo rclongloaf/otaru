@@ -1,6 +1,11 @@
 # otaru-context
 
-Typed context bindings for Rust. Use `context_key` to define a key, `context` to declare a function's context, `val!` to read a binding, `with_context!` to set bindings for a block, and `call!` to pass them to a function. Add `otaru-context` with its default features to use these macros.
+Typed context bindings for Rust. Use `context_key` to define a key, `context` to declare a function's context, `val!` to read a binding, `with_context!` to set bindings for a block, and `call!` to pass them to a function.
+
+```toml
+[dependencies]
+otaru-context = "0.5"
+```
 
 ## Declare a key
 
@@ -72,49 +77,84 @@ assert_eq!(caption(3, "en", 2), "en: 6 s");
 
 The generated parameters use the key's value type, available as `ContextValue<'ctx, Key>`. `Shared` and `Mutable` generate ordinary reference parameters that use Rust's lifetime elision rules.
 
-Use `call!` to pass the active bindings in schema order. For example, inside a scope containing `Locale` and `Scale`, `call!(caption(3))` supplies both context arguments. Function paths, aliases, and explicit type arguments work in `call!`.
+Use `call!` to pass the active bindings in schema order. For example, inside a scope containing `Locale` and `Scale`, `call!(Screen, caption(3))` supplies both context arguments. Function paths, aliases, methods, closure fields, and explicit type arguments work in `call!`. The call lists the keys to pass in the same order as the receiving signature. `#[context]` also accepts methods and trait method declarations.
+
+## Return a context borrow
+
+If a function takes several references, name the context lifetime when its result borrows from a particular binding. `lifetimes(Locale)` adds `'locale` to the signature and gives that lifetime to the generated `Locale` parameter. The key can be part of a set.
+
+```rust,ignore
+use otaru_context::{call, context, val, with_context};
+use crate::keys::Locale;
+
+#[context(Locale, lifetimes(Locale))]
+fn current_locale(_: &str) -> &'locale str {
+    val!(Locale)
+}
+
+let locale = String::from("ru");
+let result = with_context! { new { Locale: locale.as_str() } {
+    let fallback = String::from("en");
+    call!(Locale, current_locale(&fallback))
+} };
+assert_eq!(result, "ru");
+```
+
+Use `lifetimes(Locale = 'a)` to use a lifetime already declared in the surrounding signature or `impl`. Only `Shared` and `Mutable` keys have a borrow lifetime. The same option works in callable types and named callback traits. For example, `ctx_args!(Locale, lifetimes(Locale), fn(&str) -> &'locale str)` adds a `for<'locale>` binder to the pointer type and lets the callback return the `Locale` reference.
 
 ## Pass context to a callback
 
-Put `#[context(Scale)]` on the callback parameter to declare the keys it receives. Use `#[context_args]` to declare the callback’s schema. Open a context around `call!(body(3))` with `with_context! { new … }`. The callback receives the value of `Scale` from that block. To start the function with an empty context, use `#[context()]` and add bindings with `merge`.
+Use `ctx_args!` in the parameter type and `ctx!` to create the closure. Open a context around the call with `with_context! { new … }`. Use `#[context()]` to open an empty context at the start of the function and add bindings with `merge`.
 
 ```rust,ignore
-use otaru_context::{call, context_args, ctx, val, with_context};
+use otaru_context::{call, ctx, ctx_args, val, with_context};
 use crate::keys::Scale;
 
-#[context_args]
-fn run(#[context(Scale)] body: impl FnOnce(u32) -> u32) -> u32 {
-    with_context! { new { Scale: 8 } { call!(body(3)) } }
+fn run(body: ctx_args!(Scale, impl FnOnce(u32) -> u32)) -> u32 {
+    with_context! { new { Scale: 8 } { call!(Scale, body(3)) } }
 }
 
 let body = ctx!(Scale, |amount| { amount * val!(Scale) });
 assert_eq!(run(body), 24);
 ```
 
-In ordinary Rust, `ctx!(Key + Set, move |args| { … })` adds context parameters in schema order. In a [DSL block](../context-dsl/README.md#context-and-calls), use `ctx(Key + Set) move |args| { … }` to read a binding by key.
+In a [DSL block](../context-dsl/README.md#context-and-calls), create the closure with `ctx(Scale) |amount| { amount * #Scale }` and call it with `call(Scale) body(3)`.
+
+For async closures, use `ctx!(Scale, async move |amount| { amount * val!(Scale) })`. `ctx_args!(Scale, impl AsyncFnOnce(u32) -> u32)` adds the same context parameter to the async bound. Use `call!(Scale, body(3)).await` to call it. `ctx_trait!` also accepts `AsyncFn`, `AsyncFnMut`, and `AsyncFnOnce` bounds.
 
 ## Pass context to a callback field
 
-Mark the struct with `#[context_fields]` and the callback field with `#[context(Scale)]`. Use `call!((job.body)(3))` to pass the active context. Fields also accept schemas made of sets and keys joined by `+`.
+Use `ctx_args!` inside a field type. For example, `Box<ctx_args!(Scale, dyn FnOnce(u32) -> u32)>` holds a closure with captures. When the closure has no captures, a function pointer also works:
 
 ```rust,ignore
-use otaru_context::{call, context_fields, ctx, val, with_context};
+use otaru_context::{call, ctx, ctx_args, val, with_context};
 use crate::keys::Scale;
 
-#[context_fields]
 struct Job {
-    #[context(Scale)]
-    body: fn(u32) -> u32,
+    body: ctx_args!(Scale, fn(u32) -> u32),
 }
 
 let job = Job { body: ctx!(Scale, |value| { value * val!(Scale) }) };
 let result = with_context! { new { Scale: 2 } {
-    call!((job.body)(3))
+    call!(Scale, (job.body)(3))
 } };
 assert_eq!(result, 6);
 ```
 
-The generated method borrows the struct for `Fn` and `FnMut` fields and takes it by value for `FnOnce`. Field calls support `Shared<T>`, `Mutable<T>`, and `Owned<T>` where `T: Copy`.
+Use `ctx_trait!` to keep the concrete closure type in a generic field and reuse the expanded bound:
+
+```rust,ignore
+use otaru_context::ctx_trait;
+use crate::keys::Scale;
+
+ctx_trait!(trait Body = Scale, FnOnce(u32) -> u32 + Send);
+
+struct Job<F: Body> {
+    body: F,
+}
+```
+
+`Body` inherits `FnOnce(u32, u32) -> u32 + Send` for a `u32` key. Any closure that meets those bounds implements `Body` automatically. Add bounds inside `ctx_trait!` for every implementation, or use `F: Body + Send` to require `Send` at a particular use site.
 
 ## Read context in ordinary Rust
 

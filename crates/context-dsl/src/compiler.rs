@@ -1,5 +1,6 @@
 use otaru_context::WireId;
 use otaru_engine::{
+    CallOperation,
     CompileContext,
     Engine,
     Fragment,
@@ -11,23 +12,22 @@ use otaru_engine::{
 };
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::ext::IdentExt;
+
 use syn::{
     Attribute,
     Block,
     Error,
     Expr,
-    ExprCall,
     ExprClosure,
     Ident,
     Path,
-    PathArguments,
     Result,
     Token,
     parenthesized,
     parse::{
         ParseStream,
         Parser,
+        discouraged::Speculative,
     },
     parse_quote,
     punctuated::Punctuated,
@@ -46,13 +46,7 @@ pub use syntax::{
 /// Context queries used by compiler plugins that opt into the extension.
 pub trait ContextCompile {
     fn context_use(&self, expr: &Expr, key: &ContextKeyRef) -> Predicate;
-    fn context_use_in(
-        &self,
-        expr: &Expr,
-        key: &ContextKeyRef,
-        bound: &[Ident],
-        attrs: &[Attribute],
-    ) -> Predicate;
+    fn context_use_in(&self, expr: &Expr, key: &ContextKeyRef, attrs: &[Attribute]) -> Predicate;
 }
 
 pub(super) enum ContextUse {
@@ -157,7 +151,7 @@ pub fn set_facade_path(engine: &mut Engine, facade: syn::Path) {
     engine.config_mut::<syntax::ContextSyntax>().facade = Some(facade);
 }
 
-/// Install the context and composable call syntax using the given runtime path.
+/// Install the context syntax using the given runtime path.
 pub fn install(engine: &mut Engine, support: syn::Path) -> Result<()> {
     engine.config_mut::<syntax::ContextSyntax>().support = Some(support);
     engine.register_prefix(WithContext)?;
@@ -206,10 +200,39 @@ impl PrefixPlugin for ContextRead {
     }
 }
 
+#[derive(Clone)]
+struct ContextInvocation {
+    schema: Vec<Path>,
+    call: Expr,
+}
+
+impl ContextInvocation {
+    fn fragments(&self) -> impl Iterator<Item = Fragment> {
+        let (target, args) = match &self.call {
+            Expr::Call(call) => (call.func.as_ref(), &call.args),
+            Expr::MethodCall(call) => (call.receiver.as_ref(), &call.args),
+            _ => unreachable!("call form was validated during parsing"),
+        };
+        std::iter::once(target)
+            .chain(args)
+            .map(Fragment::expression)
+    }
+}
+
+impl CallOperation for ContextInvocation {
+    fn append_argument(&mut self, argument: Expr) {
+        match &mut self.call {
+            Expr::Call(call) => call.args.push(argument),
+            Expr::MethodCall(call) => call.args.push(argument),
+            _ => unreachable!("call form was validated during parsing"),
+        }
+    }
+}
+
 struct ContextCall;
 
 impl PrefixPlugin for ContextCall {
-    type Parsed = syn::ExprCall;
+    type Parsed = ContextInvocation;
 
     fn keyword(&self) -> &'static str {
         "call"
@@ -217,47 +240,53 @@ impl PrefixPlugin for ContextCall {
 
     fn parse(
         &self,
-        input: ParseStream,
+        input: ParseStream<'_>,
         cx: &ParseContext<'_>,
     ) -> Result<Option<Operation<Self::Parsed>>> {
-        if input.peek(syn::Token![as]) {
-            return Err(input.error(
-                "`call` is reserved here; rename the variable or write `call function(...)`",
-            ));
-        }
-        if !input.peek(Ident::peek_any) {
+        if !input.peek(syn::token::Paren) {
+            if input.peek(Ident) || input.peek(Token![as]) {
+                return Err(input.error("write call(Key + Set) function(...)"));
+            }
             return Ok(None);
         }
-        let path: syn::ExprPath = input.parse()?;
-        if !input.peek(syn::token::Paren) {
+        let fork = input.fork();
+        let terms: proc_macro2::Group = fork.parse()?;
+        let may_be_rust_postfix = fork.peek(syn::token::Paren) || fork.peek(syn::token::Bracket);
+        let Some(target) = cx.call_chain(&fork)? else {
+            return Ok(None);
+        };
+        let schema =
+            match Punctuated::<Path, Token![+]>::parse_separated_nonempty.parse2(terms.stream()) {
+                Ok(schema) => schema,
+                Err(_) if may_be_rust_postfix => return Ok(None),
+                Err(error) => return Err(error),
+            };
+        input.advance_to(&fork);
+        let call = cx.expression(target)?;
+        if !matches!(call, Expr::Call(_) | Expr::MethodCall(_)) {
             return Err(Error::new_spanned(
-                path,
-                "expected a function call after call",
+                call,
+                "expected a function, closure or method call",
             ));
         }
-        let args = cx.call_arguments(input)?;
-        let call = parse_quote!(#path(#args));
-        Ok(Some(Operation::call(call).annotate(ContextUse::Call)))
+        let invocation = ContextInvocation {
+            schema: schema.into_iter().collect(),
+            call,
+        };
+        let fragments = invocation.fragments().collect::<Vec<_>>();
+        Ok(Some(
+            Operation::new(invocation)
+                .with_fragments(fragments)
+                .with_call_arguments()
+                .annotate(ContextUse::Call),
+        ))
     }
 
-    fn lower(&self, call: ExprCall, cx: &mut CompileContext) -> Result<Expr> {
-        let Expr::Path(path) = *call.func else {
-            unreachable!()
-        };
-        let target = companion_path(&path.path);
-        let args = call
-            .args
-            .into_iter()
-            .map(|arg| cx.expression_plan(arg))
-            .collect::<Result<Vec<_>>>()?;
+    fn lower(&self, invocation: ContextInvocation, cx: &mut CompileContext) -> Result<Expr> {
+        let ContextInvocation { schema, call } = invocation;
+        let call = cx.lower_expression(call)?;
         let runtime = support_path(cx.engine())?;
-        let protocol = cx.engine().protocol();
-        cx.emit(
-            &parse_quote!(#runtime::__otaru_invoke),
-            quote!(
-                target [#target] function [#path] render [#protocol::render] args [#(#args)*]
-            ),
-        )
+        Ok(parse_quote!(#runtime::call!(#(#schema)+*, #call)))
     }
 }
 
@@ -281,7 +310,7 @@ impl PrefixPlugin for ContextClosure {
         let fork = input.fork();
         let schema;
         parenthesized!(schema in fork);
-        if !fork.peek(Token![|]) && !fork.peek(Token![move]) {
+        if !fork.peek(Token![|]) && !fork.peek(Token![move]) && !fork.peek(Token![async]) {
             return Ok(None);
         }
 
@@ -322,14 +351,6 @@ impl PrefixPlugin for ContextClosure {
         let runtime = support_path(cx.engine())?;
         Ok(parse_quote!(#runtime::ctx!(#schema, #closure)))
     }
-}
-
-fn companion_path(path: &Path) -> Path {
-    let mut target = path.clone();
-    for segment in &mut target.segments {
-        segment.arguments = PathArguments::None;
-    }
-    target
 }
 
 struct WithContext;

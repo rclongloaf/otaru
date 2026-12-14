@@ -9,13 +9,10 @@ use quote::{
 use syn::{
     Expr,
     ExprClosure,
-    Path,
     Result,
-    Token,
     braced,
     bracketed,
     parse::Parser,
-    punctuated::Punctuated,
 };
 
 use crate::schema::{
@@ -25,32 +22,9 @@ use crate::schema::{
 };
 
 pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
-    Parser::parse2(
-        |input: syn::parse::ParseStream<'_>| {
-            word(input, "support")?;
-            let support: TokenStream = bracket(input)?;
-            let closure;
-            bracketed!(closure in input);
-            let terms = Punctuated::<Path, Token![+]>::parse_separated_nonempty(&closure)?;
-            closure.parse::<Token![,]>()?;
-            let body: ExprClosure = closure.parse()?;
-            if closure.peek(Token![,]) {
-                closure.parse::<Token![,]>()?;
-            }
-            if !closure.is_empty() {
-                return Err(closure.error("expected a single closure expression"));
-            }
-            let terms = terms.iter();
-            Ok(quote! {
-                #support::__otaru_resolve_schemas! {
-                    pending [[#([#terms])*]] resolved []
-                    then [#support::__otaru_resume_ctx]
-                    state { support [#support] #body }
-                }
-            })
-        },
-        input,
-    )
+    crate::schema::resolve_input(input, "__otaru_resume_ctx", |input| {
+        input.parse::<ExprClosure>()
+    })
 }
 
 pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {

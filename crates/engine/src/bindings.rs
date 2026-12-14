@@ -232,9 +232,6 @@ impl Captures<'_> {
 
     fn macro_body(&mut self, mac: &syn::Macro) -> syn::Result<()> {
         if let Some(operation) = self.arena.operation(mac) {
-            if let Some(callee) = operation.info.call_target() {
-                self.visit_expr(callee);
-            }
             for fragment in operation.info.fragments() {
                 self.locals.enter(&[]);
                 for pattern in &fragment.bindings {

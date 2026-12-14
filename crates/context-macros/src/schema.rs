@@ -14,8 +14,10 @@ use quote::{
 use syn::{
     Error,
     Ident,
+    Lifetime,
     Path,
     Result,
+    Token,
     Visibility,
     bracketed,
     ext::IdentExt,
@@ -24,6 +26,7 @@ use syn::{
         ParseStream,
         Parser,
     },
+    punctuated::Punctuated,
 };
 
 use crate::{
@@ -62,11 +65,21 @@ impl Key {
 
     pub(crate) fn value_type(&self, support: &TokenStream) -> syn::Type {
         let marker = self.marker(support);
-        match self.layout.to_string().as_str() {
-            "shared" => syn::parse_quote!(&#support::ContextTarget<#marker>),
-            "mutable" => syn::parse_quote!(&mut #support::ContextTarget<#marker>),
-            _ => syn::parse_quote!(#support::ContextValue<'_, #marker>),
+        if self.layout == "shared" || self.layout == "mutable" {
+            self.reference_type(support, &marker, None)
+        } else {
+            syn::parse_quote!(#support::ContextValue<'_, #marker>)
         }
+    }
+
+    pub(crate) fn reference_type(
+        &self,
+        support: &TokenStream,
+        marker: &impl quote::ToTokens,
+        lifetime: Option<&Lifetime>,
+    ) -> syn::Type {
+        let mutable = (self.layout == "mutable").then(|| quote!(mut));
+        syn::parse_quote!(&#lifetime #mutable #support::ContextTarget<#marker>)
     }
 }
 
@@ -228,6 +241,73 @@ pub(crate) fn contains_key(input: TokenStream) -> Result<TokenStream> {
 
 fn label(path: &Path) -> String {
     quote!(#path).to_string().replace(' ', "")
+}
+
+pub(crate) fn resolve_input<T: quote::ToTokens>(
+    input: TokenStream,
+    next: &str,
+    parse: impl FnOnce(ParseStream<'_>) -> Result<T>,
+) -> Result<TokenStream> {
+    parse_input(input, |body, support| {
+        resolve_schema(body, support, next, parse)
+    })
+}
+
+pub(crate) fn parse_input(
+    input: TokenStream,
+    parse: impl FnOnce(ParseStream<'_>, &TokenStream) -> Result<TokenStream>,
+) -> Result<TokenStream> {
+    Parser::parse2(
+        |input: ParseStream<'_>| {
+            word(input, "support")?;
+            let support: TokenStream = bracket(input)?;
+            let body;
+            bracketed!(body in input);
+            parse(&body, &support)
+        },
+        input,
+    )
+}
+
+fn resolve_schema<T: quote::ToTokens>(
+    input: ParseStream<'_>,
+    support: &TokenStream,
+    next: &str,
+    parse: impl FnOnce(ParseStream<'_>) -> Result<T>,
+) -> Result<TokenStream> {
+    let terms = Punctuated::<Path, Token![+]>::parse_separated_nonempty(input)?;
+    input.parse::<Token![,]>()?;
+    let payload = parse(input)?;
+    finish_input(input)?;
+    Ok(resolve(support, next, &terms, &[], quote!(#payload)))
+}
+
+pub(crate) fn finish_input(input: ParseStream<'_>) -> Result<()> {
+    if input.peek(Token![,]) {
+        input.parse::<Token![,]>()?;
+    }
+    if !input.is_empty() {
+        return Err(input.error("unexpected tokens after context operation"));
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve(
+    support: &TokenStream,
+    next: &str,
+    terms: &Punctuated<Path, Token![+]>,
+    additional_keys: &[&Path],
+    state: TokenStream,
+) -> TokenStream {
+    let next = format_ident!("{next}");
+    let terms = terms.iter();
+    quote! {
+        #support::__otaru_resolve_schemas! {
+            pending [[#([#terms])*] #([[#additional_keys]])*] resolved []
+            then [#support::#next]
+            state { support [#support] #state }
+        }
+    }
 }
 
 pub(crate) fn bracket<T: syn::parse::Parse>(input: ParseStream<'_>) -> Result<T> {
