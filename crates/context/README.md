@@ -4,7 +4,7 @@ Typed context bindings for Rust. Use `context_key` to define a key, `context` to
 
 ```toml
 [dependencies]
-otaru-context = "0.6"
+otaru-context = "0.7"
 ```
 
 ## Declare a key

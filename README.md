@@ -47,7 +47,7 @@ Add the dependency to `app-keys/Cargo.toml`.
 
 ```toml
 [dependencies]
-otaru-context = "0.6"
+otaru-context = "0.7"
 ```
 
 Declare the first key in `app-keys`. Its binding determines how functions receive its value.
@@ -73,7 +73,7 @@ proc-macro = true
 
 [dependencies]
 app-keys = { path = "../app-keys" }
-otaru-context = { version = "0.6", default-features = false, features = ["key-macros"] }
+otaru-context = { version = "0.7", default-features = false, features = ["key-macros"] }
 ```
 
 At the root of `app-macros/src/lib.rs`, declare the companion macro. It has the same name as its key type, so `Scale` gets a macro called `Scale!`.
@@ -95,7 +95,7 @@ Add the dependencies to the `Cargo.toml` of the crate where you'll use the key.
 [dependencies]
 app-keys = { path = "../app-keys" }
 app-macros = { path = "../app-macros" }
-otaru-context = "0.6"
+otaru-context = "0.7"
 ```
 
 In `app/src/main.rs`, define a `keys` module that re-exports the type and its companion. The same `use crate::keys::Scale;` brings both names into scope in any module in `app`.
@@ -299,7 +299,7 @@ Create `app-macros` for the procedural macro and `app` to call it. In `app-macro
 proc-macro = true
 
 [dependencies]
-otaru = { version = "0.6", default-features = false, features = ["compiler"] }
+otaru = { version = "0.7", default-features = false, features = ["compiler"] }
 syn = { version = "3", features = ["full"] }
 ```
 
@@ -308,7 +308,7 @@ In `app/Cargo.toml`, add the macro crate and the expansion protocol.
 ```toml
 [dependencies]
 app-macros = { path = "../app-macros" }
-otaru-protocol = "0.6"
+otaru-protocol = "0.7"
 ```
 
 <a id="create-the-macro-crate"></a>
@@ -762,7 +762,7 @@ Reuse the key and companion from the context setup. Add the DSL runtime to `app`
 
 ```toml
 [dependencies]
-otaru-context-dsl = { version = "0.6", features = ["support"] }
+otaru-context-dsl = { version = "0.7", features = ["support"] }
 ```
 
 Install the context plugins in `app-macros/src/lib.rs`. `install` registers `#Key` to read a value, `with_context` to override bindings inside a block, and `call` to pass active values to a function.
@@ -910,7 +910,7 @@ assert_eq!(result, 6);
 
 ```toml
 [dependencies]
-otaru-context = "0.6"
+otaru-context = "0.7"
 ```
 
 Объявите первый ключ в `app-keys`. Тип привязки определяет, в каком виде функция получит значение ключа.
@@ -936,7 +936,7 @@ proc-macro = true
 
 [dependencies]
 app-keys = { path = "../app-keys" }
-otaru-context = { version = "0.6", default-features = false, features = ["key-macros"] }
+otaru-context = { version = "0.7", default-features = false, features = ["key-macros"] }
 ```
 
 В корне `app-macros/src/lib.rs` объявите макрос-компаньон. Он называется так же, как тип ключа. В этом примере для `Scale` создаётся `Scale!`.
@@ -958,7 +958,7 @@ declare_context_key!(Scale);
 [dependencies]
 app-keys = { path = "../app-keys" }
 app-macros = { path = "../app-macros" }
-otaru-context = "0.6"
+otaru-context = "0.7"
 ```
 
 В `app/src/main.rs` создайте модуль `keys` и переэкспортируйте в нём тип и компаньон. В любом модуле `app` строка `use crate::keys::Scale;` импортирует оба имени.
@@ -1163,7 +1163,7 @@ fn main() {
 proc-macro = true
 
 [dependencies]
-otaru = { version = "0.6", default-features = false, features = ["compiler"] }
+otaru = { version = "0.7", default-features = false, features = ["compiler"] }
 syn = { version = "3", features = ["full"] }
 ```
 
@@ -1172,7 +1172,7 @@ syn = { version = "3", features = ["full"] }
 ```toml
 [dependencies]
 app-macros = { path = "../app-macros" }
-otaru-protocol = "0.6"
+otaru-protocol = "0.7"
 ```
 
 <a id="создайте-крейт-макроса"></a>
@@ -1626,7 +1626,7 @@ fn main() {
 
 ```toml
 [dependencies]
-otaru-context-dsl = { version = "0.6", features = ["support"] }
+otaru-context-dsl = { version = "0.7", features = ["support"] }
 ```
 
 Подключите плагины контекста в `app-macros/src/lib.rs`. Функция `install` добавляет `#Key` для чтения значения, `with_context` для переопределения значений внутри блока и `call` для передачи активных значений в функцию.
