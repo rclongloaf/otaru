@@ -72,26 +72,22 @@ pub(crate) fn start(
     item: TokenStream,
     default_support: Path,
 ) -> Result<TokenStream> {
-    let (support, profile, terms, lifetimes) = Parser::parse2(
+    let (support, terms, lifetimes) = Parser::parse2(
         |input: ParseStream<'_>| {
-            fn option(input: ParseStream<'_>, name: &str) -> Result<Option<Path>> {
-                let fork = input.fork();
-                if !fork.peek(syn::Ident)
-                    || !fork.peek2(Token![=])
-                    || fork.parse::<syn::Ident>()? != name
-                {
-                    return Ok(None);
-                }
-                word(input, name)?;
+            let support = if input.peek(syn::Ident)
+                && input.peek2(Token![=])
+                && input.fork().parse::<syn::Ident>()? == "support"
+            {
+                word(input, "support")?;
                 input.parse::<Token![=]>()?;
                 let path = input.call(Path::parse_mod_style)?;
                 if !input.is_empty() {
                     input.parse::<Token![,]>()?;
                 }
-                Ok(Some(path))
-            }
-            let support = option(input, "support")?.unwrap_or(default_support);
-            let profile = option(input, "profile")?;
+                path
+            } else {
+                default_support
+            };
             let terms = if input.is_empty() {
                 Punctuated::new()
             } else {
@@ -104,7 +100,7 @@ pub(crate) fn start(
                 Assignments::default()
             };
             schema::finish_input(input)?;
-            Ok((support, profile, terms, lifetimes))
+            Ok((support, terms, lifetimes))
         },
         args,
     )?;
@@ -134,12 +130,7 @@ pub(crate) fn start(
     if let Some((attrs, _)) = &function.body {
         cfg.extend(otaru_engine::configuration_attributes(attrs));
     }
-    let expanded = lifetimes.resolve(
-        &quote!(#support),
-        "__otaru_resume_context",
-        &terms,
-        quote!(profile [#profile] #item),
-    );
+    let expanded = lifetimes.resolve(&quote!(#support), "__otaru_resume_context", &terms, item);
     Ok(quote! {
         #(#[#cfg])*
         #expanded
@@ -159,8 +150,6 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
             word(&state, "support")?;
             let support: TokenStream = bracket(&state)?;
             let lifetimes = SignatureLifetimes::read(&state, &schemas, &keys)?;
-            word(&state, "profile")?;
-            let profile: TokenStream = bracket(&state)?;
             let Function {
                 attrs,
                 vis,
@@ -185,24 +174,16 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
             let Some((inner_attrs, body)) = body else {
                 return Ok(quote!(#(#attrs)* #vis #sig;));
             };
-            let name = &sig.ident;
             let alias_checks = keys.iter().map(|key| key.alias_checks(&support));
             let body = syn::parse2(quote!({ #body }))?;
             let statements =
                 otaru_engine::publish_function_locals(body, parameters, &support).stmts;
-            let profile = (!profile.is_empty()).then(|| {
-                let guard = format_ident!("__otaru_profile", span = Span::mixed_site());
-                quote! {
-                    let #guard = #profile(::core::concat!(::core::module_path!(), "::", ::core::stringify!(#name)));
-                }
-            });
             Ok(quote! {
                 #(#attrs)* #vis #sig {
                     #(#inner_attrs)*
                     #(#alias_checks)*
                     #(let _ = &#locals;)*
                     #support::with_context! { @bindings new [#(#bindings)*] body {
-                        #profile
                         #(#statements)*
                     } }
                 }

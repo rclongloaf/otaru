@@ -24,7 +24,6 @@ use proc_macro::TokenStream;
 /// support path when the default dependency name is unavailable.
 /// A DSL can also request visible Rust bindings through
 /// `otaru_context::with_visible_locals!`.
-/// Use `profile = path` to hold a profiling guard for the function body.
 #[proc_macro_attribute]
 pub fn context(args: TokenStream, item: TokenStream) -> TokenStream {
     finish(function::start(

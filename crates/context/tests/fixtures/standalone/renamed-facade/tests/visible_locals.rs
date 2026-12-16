@@ -292,32 +292,12 @@ mod runtime {
 }
 
 #[test]
-fn profiles_the_function_without_a_dialect_host() {
-    use std::cell::Cell;
-
-    thread_local! {
-        static DEPTH: Cell<u32> = const { Cell::new(0) };
-    }
-
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            DEPTH.set(DEPTH.get() - 1);
-        }
-    }
-    fn profile(name: &str) -> Guard {
-        assert!(name.ends_with("::profiled"));
-        DEPTH.set(DEPTH.get() + 1);
-        Guard
-    }
-
-    #[context(support = crate::runtime, profile = profile)]
-    fn profiled(value: u32) -> u32 {
-        assert_eq!(DEPTH.get(), 1);
+fn publishes_locals_through_an_explicit_support_path() {
+    #[context(support = crate::runtime)]
+    fn increment(value: u32) -> u32 {
         assert_eq!(names!(), &["value"]);
         value + 1
     }
 
-    assert_eq!(profiled(7), 8);
-    assert_eq!(DEPTH.get(), 0);
+    assert_eq!(increment(7), 8);
 }

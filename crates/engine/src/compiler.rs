@@ -198,18 +198,6 @@ impl<'a> CompileContext<'a> {
         generated(&format!("{stem}_{index}"))
     }
 
-    /// Emit a statement holding the profiling guard for the enclosing block.
-    pub fn profile_entry(&self, name: TokenStream) -> TokenStream {
-        self.engine
-            .profile_hook
-            .as_ref()
-            .map(|hook| {
-                let guard = generated("profile");
-                quote!(let #guard = #hook(#name);)
-            })
-            .unwrap_or_default()
-    }
-
     pub fn parsed_operation(&self, mac: &syn::Macro) -> Option<Rc<OperationInfo>> {
         Some(self.parsed.operation(mac)?.info)
     }

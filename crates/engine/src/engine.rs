@@ -35,7 +35,6 @@ use crate::graph::{
 /// own engine, register plugins and expose the resulting dialect.
 pub struct Engine {
     protocol: Path,
-    pub(crate) profile_hook: Option<Path>,
     settings: HashMap<TypeId, Box<dyn Any>>,
     pub(crate) graph: PluginGraph,
 }
@@ -59,7 +58,6 @@ impl Engine {
     pub fn new(protocol: Path) -> Self {
         Self {
             protocol,
-            profile_hook: None,
             settings: HashMap::new(),
             graph: PluginGraph::default(),
         }
@@ -80,12 +78,6 @@ impl Engine {
 
     pub fn protocol(&self) -> &Path {
         &self.protocol
-    }
-
-    /// Set a hook that takes a name and returns a guard to hold for the
-    /// duration of a compiled function or an instrumented plugin block.
-    pub fn set_profile_hook(&mut self, hook: Path) {
-        self.profile_hook = Some(hook);
     }
 
     /// Register an identifier or the `#` prefix. Rust attributes keep their syntax.
