@@ -44,7 +44,7 @@ For `call(Scale + Offset) obj.method(value)`, capture analysis uses the schema w
 
 ## Capture Rust locals
 
-In the current source checkout, `expand_block(&engine, input)` and `declare_context_block_macro!(factory, name)` support lexical captures. A block without a header inherits the parameters and preceding `let` bindings published by `#[context]`. Bindings introduced inside the DSL are available in their generated Rust scopes, including to independently expanded nested block macros.
+`expand_block(&engine, input)` and `declare_context_block_macro!(factory, name)` support lexical captures. A block without a header inherits the parameters and preceding `let` bindings published by `#[context]`. Bindings introduced inside the DSL are available in their generated Rust scopes, including to independently expanded nested block macros.
 
 Use `compiler::local_capture_plan(cx, &body, write_error)` to prepare implicit Rust-local captures from the parsed body. Include the plan in the operation's emitter payload. The emitter passes it to `capture_locals!` to get the selected names in `@local_captures [...] state {...}`. This selects names against the lexical scope at expansion and reports writes to selected bindings using `write_error`.
 
