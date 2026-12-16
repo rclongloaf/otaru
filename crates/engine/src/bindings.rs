@@ -143,20 +143,22 @@ impl CaptureAnalysis {
 /// Binding stacks distinguish same-spelled shadowed declarations during
 /// expansion. Rust infers types and implicit borrows after expansion.
 pub fn captures(body: &Block, visible: HashSet<String>) -> CaptureAnalysis {
-    captures_in(body, visible, &ParseArena::default())
+    captures_in(body, Some(visible), &ParseArena::default())
 }
 
 pub(crate) fn captures_in(
     body: &Block,
-    visible: HashSet<String>,
+    visible: Option<HashSet<String>>,
     arena: &ParseArena,
 ) -> CaptureAnalysis {
     let mut visitor = Captures {
         arena,
-        visible: visible
-            .into_iter()
-            .map(|name| name.strip_prefix("r#").unwrap_or(&name).to_owned())
-            .collect(),
+        visible: visible.map(|names| {
+            names
+                .into_iter()
+                .map(|name| name.strip_prefix("r#").unwrap_or(&name).to_owned())
+                .collect()
+        }),
         locals: LexicalBindings::default(),
         seen: HashSet::new(),
         result: CaptureAnalysis {
@@ -172,7 +174,7 @@ pub(crate) fn captures_in(
 
 struct Captures<'a> {
     arena: &'a ParseArena,
-    visible: HashSet<String>,
+    visible: Option<HashSet<String>>,
     locals: LexicalBindings,
     seen: HashSet<String>,
     result: CaptureAnalysis,
@@ -186,7 +188,9 @@ impl Captures<'_> {
     }
 
     fn external(&self, name: &Ident) -> bool {
-        self.visible.contains(&binding_name(name))
+        self.visible
+            .as_ref()
+            .is_none_or(|visible| visible.contains(&binding_name(name)))
             && !matches!(self.locals.shadowing(name, 0), Shadowing::Always)
     }
 

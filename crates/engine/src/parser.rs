@@ -98,7 +98,7 @@ pub struct ParsedBlock {
 
 impl ParsedBlock {
     pub fn captures(&self, visible: std::collections::HashSet<String>) -> crate::CaptureAnalysis {
-        crate::bindings::captures_in(&self.block, visible, &self.arena)
+        crate::bindings::captures_in(&self.block, Some(visible), &self.arena)
     }
 }
 

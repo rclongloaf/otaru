@@ -8,14 +8,6 @@ macro_rules! __otaru_read_path {
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __otaru_render_plan {
-    (render [$($render:tt)+] plan $plan:tt) => {
-        $($render)+! { plan $plan }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
 macro_rules! __otaru_overlay_paths {
     (payload { current $current:ident bindings $bindings:tt body $body:tt }) => {
         $crate::__otaru_bind_paths! {
@@ -36,19 +28,23 @@ macro_rules! __otaru_overlay_paths {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __otaru_start_block {
-    (current $current:ident bindings $bindings:tt render $render:tt body $body:tt) => {{
+    (current $current:ident bindings $bindings:tt render $render:tt body $body:tt locals $names:tt) => {{
         $crate::__otaru_require_no_context! { $current }
         $crate::__otaru_bind_paths! {
             bindings $bindings support [$crate]
             duplicate "duplicate context binding"
-            then [$crate::__otaru_start_block] state { render $render body $body }
+            then [$crate::__otaru_start_block] state { render $render body $body locals $names }
         }
     }};
-    (state { render $render:tt body $body:tt }
+    (state { render [$($render:tt)+] body $body:tt locals $names:tt }
      bind [$( ($name:ident [$ty:ty] {$($value:tt)*}) )*] replace $entries:tt) => {{
         $(#[allow(unused_mut)] let mut $name: $ty = $($value)*;)*
         $crate::with_context! {
-            @bindings new $entries body { $crate::__otaru_render_plan! { render $render plan $body } }
+            @bindings new $entries body {
+                $crate::__otaru_with_visible_locals! {
+                    [$] locals $names body { $($render)+! { plan $body } }
+                }
+            }
         }
     }};
 }

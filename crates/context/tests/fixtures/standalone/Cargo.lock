@@ -68,6 +68,7 @@ name = "otaru-context-renamed-facade-fixture"
 version = "0.0.0"
 dependencies = [
  "otaru",
+ "otaru-context-standalone-macros",
  "otaru-example-context-keys",
  "otaru-example-macros",
 ]
@@ -88,9 +89,12 @@ name = "otaru-context-standalone-macros"
 version = "0.0.0"
 dependencies = [
  "otaru-context",
+ "otaru-context-dsl",
  "otaru-context-facade-fixture",
+ "otaru-engine",
  "proc-macro2",
  "quote",
+ "syn",
 ]
 
 [[package]]

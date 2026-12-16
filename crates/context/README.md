@@ -77,6 +77,8 @@ assert_eq!(caption(3, "en", 2), "en: 6 s");
 
 The generated parameters use the key's value type, available as `ContextValue<'ctx, Key>`. `Shared` and `Mutable` generate ordinary reference parameters that use Rust's lifetime elision rules.
 
+`#[context]` uses `::otaru_context` by default. If you rename the dependency or import the attribute through a facade without a direct `otaru-context` dependency, pass the path to its runtime with `support`. For example, a facade can expose `pub use otaru_context as __context_support;` and consumers can write `#[context(support = ::my_dsl::__context_support, Scale)]`. A facade can also provide an attribute wrapper that supplies this path for its users.
+
 Use `call!` to pass the active bindings in schema order. For example, inside a scope containing `Locale` and `Scale`, `call!(Screen, caption(3))` supplies both context arguments. Function paths, aliases, methods, closure fields, and explicit type arguments work in `call!`. The call lists the keys to pass in the same order as the receiving signature. `#[context]` also accepts methods and trait method declarations.
 
 ## Return a context borrow

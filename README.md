@@ -566,7 +566,7 @@ assert_eq!((from_outer.as_secs(), from_literal.as_secs()), (6, 4));
 
 #### Captures, settings, and operation metadata
 
-- Use `cx.captures(&body)` to check reads and writes to visible outer locals. If the macro needs names defined outside the entire invocation, pass those names to `plan_block`.
+- Use `cx.captures(&body)` to check reads and writes to locals already known to the engine. When using the engine directly, pass names from outside the invocation to `plan_block`. A context-aware plugin can also [resolve captures in its emitter](#capture-rust-locals-from-a-dsl-block).
 - Store dialect settings with `engine.config_mut::<Settings>()` and expansion-local data with `cx.set_state(...)`. For example, a setting can switch capture reporting on and state can count the compiled `twice` blocks.
 - Attach typed information to an operation with `Operation::annotate(...)` and inspect it in another plugin with `cx.parsed_operation(...)`. Use `engine.keyword_metadata()` to list keywords and their syntax positions for an editor. [Engine guide](crates/engine/README.md#write-a-plugin)
 
@@ -758,16 +758,11 @@ fn main() {
 
 #### Read, override, and pass context
 
-Reuse [the key and companion from the context setup](#declare-and-import-context-keys). In `app/Cargo.toml`, enable support for the context plugins.
-
-```toml
-[dependencies]
-otaru-context-dsl = { version = "0.5", features = ["support"] }
-```
+Reuse [the key and companion from the context setup](#declare-and-import-context-keys). Use the current Otaru checkout for the Otaru dependencies of `app-keys`, `app-macros`, and `app`. In `app`, enable the `support` feature of `otaru-context-dsl`.
 
 Install the context plugins in `app-macros/src/lib.rs`. `install` registers `#Key` to read a value, `with_context` to override bindings inside a block, and `call` to pass active values to a function.
 
-Define `custom_dsl!` with `#[proc_macro]` and pass its input to `expand_block`. This function handles both blocks that inherit a context and blocks that start one with a `context { … }` header.
+Define `custom_dsl!` with `#[proc_macro]` and pass its input to `expand_block`. A `context { … }` header opens a context. A block without a header inherits the scope published by `#[context]`.
 
 ```rust
 use otaru::prelude::{Engine, context_dsl, finish};
@@ -783,13 +778,13 @@ fn context_engine() -> syn::Result<Engine> {
 #[proc_macro]
 pub fn custom_dsl(input: TokenStream) -> TokenStream {
     finish(context_engine().and_then(|engine| {
-        context_dsl::frontend::expand_block(&engine, "custom_dsl", input.into())
+        context_dsl::frontend::expand_block(&engine, input.into())
     }))
     .into()
 }
 ```
 
-`context_dsl::declare_context_block_macro!(context_engine, custom_dsl)` is a ready-made wrapper that generates the same definition.
+`context_dsl::declare_context_block_macro!(context_engine, custom_dsl)` generates the same definition. You can [re-export the macro through a facade](crates/context-dsl/README.md#publish-the-block-macro-through-a-facade).
 
 Try a temporary override in `app/src/main.rs`.
 
@@ -829,13 +824,19 @@ fn run(body: ctx_args!(Scale, impl FnOnce() -> u32)) -> u32 {
 }
 ```
 
-In `main`, give the closure an explicit schema with `ctx(Scale)`. It reads the value supplied by `run` when `run` calls it. Use `call` on a function when that function itself needs context arguments.
+In `main`, give the closure an explicit schema with `ctx(Scale)`. It reads the value supplied by `run` when `run` calls it. Use `call` on a function when that function itself needs context arguments. The `locals []` header declares that this DSL block needs no names from the caller.
 
 ```rust
-assert_eq!(custom_dsl! { run(ctx(Scale) || { #Scale }) }, 8);
+assert_eq!(custom_dsl!(locals [], { run(ctx(Scale) || { #Scale }) }), 8);
 ```
 
 An async closure uses `ctx(Scale) async move |value| { … }` and an `AsyncFn` family bound in its parameter type.
+
+#### Capture Rust locals from a DSL block
+
+Inside `#[context]`, a block without a header inherits the names of visible parameters and preceding `let` bindings. For example, a plugin analyzing `value` in `scaled` can build a `local_capture_plan` and resolve it with `capture_locals!` in its emitter. The engine compiles the DSL once and the emitter resolves the captures in the generated Rust.
+
+In an ordinary Rust scope, use `locals [name, …]` to publish names and inherit any active typed bindings, or `context { … }, [name, …]` to publish names and open a context. [Example with `with_context!`](crates/context-dsl/README.md#capture-rust-locals)
 
 #### Describe context effects in a plugin
 
@@ -1424,7 +1425,7 @@ assert_eq!((from_outer.as_secs(), from_literal.as_secs()), (6, 4));
 
 #### Захваты, настройки и метаданные операции
 
-- Используйте `cx.captures(&body)`, чтобы узнать, какие внешние переменные блок читает или меняет. Если нужны имена, объявленные за пределами всего вызова макроса, передайте их в `plan_block`.
+- Используйте `cx.captures(&body)`, чтобы узнать, какие из уже известных движку переменных блок читает или меняет. При работе напрямую с движком передайте имена за пределами вызова в `plan_block`. Плагин с поддержкой контекста может также [уточнить захваты в эмиттере](#захватывайте-переменные-rust-из-dsl-блока).
 - Храните настройки диалекта через `engine.config_mut::<Settings>()`, а данные текущего раскрытия — через `cx.set_state(...)`. Например, настройка может включать вывод захватов, а состояние — считать скомпилированные блоки `twice`.
 - Добавляйте к операции типизированные сведения через `Operation::annotate(...)` и читайте их в другом плагине через `cx.parsed_operation(...)`. Для интеграции с редактором `engine.keyword_metadata()` выдаёт ключевые слова и позиции синтаксиса. [Руководство по движку](crates/engine/README.md#write-a-plugin)
 
@@ -1616,16 +1617,11 @@ fn main() {
 
 #### Чтение, переопределение и передача контекста
 
-Возьмите [ключ и макрос-компаньон из раздела об объявлении ключей](#объявление-и-импорт-ключей-контекста). В `app/Cargo.toml` включите поддержку плагинов контекста.
-
-```toml
-[dependencies]
-otaru-context-dsl = { version = "0.5", features = ["support"] }
-```
+Возьмите [ключ и макрос-компаньон из раздела об объявлении ключей](#объявление-и-импорт-ключей-контекста). Для зависимостей Otaru в крейтах `app-keys`, `app-macros` и `app` используйте текущую рабочую копию Otaru. В `app` включите фичу `support` у `otaru-context-dsl`.
 
 Подключите плагины контекста в `app-macros/src/lib.rs`. Функция `install` добавляет `#Key` для чтения значения, `with_context` для переопределения значений внутри блока и `call` для передачи активных значений в функцию.
 
-Объявите `custom_dsl!` через `#[proc_macro]` и передайте его вход в `expand_block`. Эта функция обрабатывает блоки, которые наследуют текущий контекст или создают его через заголовок `context { … }`.
+Объявите `custom_dsl!` через `#[proc_macro]` и передайте его вход в `expand_block`. Заголовок `context { … }` открывает контекст. Блок без заголовка наследует область видимости, которую публикует `#[context]`.
 
 ```rust
 use otaru::prelude::{Engine, context_dsl, finish};
@@ -1641,13 +1637,13 @@ fn context_engine() -> syn::Result<Engine> {
 #[proc_macro]
 pub fn custom_dsl(input: TokenStream) -> TokenStream {
     finish(context_engine().and_then(|engine| {
-        context_dsl::frontend::expand_block(&engine, "custom_dsl", input.into())
+        context_dsl::frontend::expand_block(&engine, input.into())
     }))
     .into()
 }
 ```
 
-`context_dsl::declare_context_block_macro!(context_engine, custom_dsl)` — готовая обёртка, которая генерирует такое же объявление.
+`context_dsl::declare_context_block_macro!(context_engine, custom_dsl)` генерирует такое же объявление. Макрос можно [реэкспортировать через фасад](crates/context-dsl/README.md#publish-the-block-macro-through-a-facade).
 
 Попробуйте временно переопределить значение в `app/src/main.rs`.
 
@@ -1687,13 +1683,19 @@ fn run(body: ctx_args!(Scale, impl FnOnce() -> u32)) -> u32 {
 }
 ```
 
-В `main` задайте схему лямбды явно через `ctx(Scale)`. Она прочитает значение, которое `run` передаст при её вызове. Используйте `call`, когда контекстные аргументы нужны самой вызываемой функции.
+В `main` задайте схему лямбды явно через `ctx(Scale)`. Она прочитает значение, которое `run` передаст при её вызове. Используйте `call`, когда контекстные аргументы нужны самой вызываемой функции. Заголовок `locals []` указывает, что блоку не нужны переменные вызывающей функции.
 
 ```rust
-assert_eq!(custom_dsl! { run(ctx(Scale) || { #Scale }) }, 8);
+assert_eq!(custom_dsl!(locals [], { run(ctx(Scale) || { #Scale }) }), 8);
 ```
 
 Для асинхронной лямбды напишите `ctx(Scale) async move |value| { … }` и укажите в типе параметра ограничение из семейства `AsyncFn`.
+
+#### Захватывайте переменные Rust из DSL-блока
+
+Внутри `#[context]` блок без заголовка наследует имена видимых параметров и предшествующих привязок `let`. Например, плагин, анализирующий обращение к `value` в `scaled`, может создать `local_capture_plan` и уточнить его через `capture_locals!` в эмиттере. Движок компилирует DSL за один проход, а эмиттер уточняет захваты в сгенерированном Rust.
+
+В обычном Rust укажите `locals [имя, …]`, чтобы опубликовать имена и унаследовать доступные привязки контекста, или `context { … }, [имя, …]`, чтобы опубликовать имена и открыть контекст. [Пример с `with_context!`](crates/context-dsl/README.md#capture-rust-locals)
 
 #### Опишите эффекты контекста в плагине
 

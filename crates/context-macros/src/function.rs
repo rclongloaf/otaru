@@ -72,7 +72,7 @@ pub(crate) fn start(
     item: TokenStream,
     default_support: Path,
 ) -> Result<TokenStream> {
-    let (support, facade, terms, lifetimes) = Parser::parse2(
+    let (support, profile, terms, lifetimes) = Parser::parse2(
         |input: ParseStream<'_>| {
             fn option(input: ParseStream<'_>, name: &str) -> Result<Option<Path>> {
                 let fork = input.fork();
@@ -91,7 +91,7 @@ pub(crate) fn start(
                 Ok(Some(path))
             }
             let support = option(input, "support")?.unwrap_or(default_support);
-            let facade = option(input, "facade")?.unwrap_or_else(|| support.clone());
+            let profile = option(input, "profile")?;
             let terms = if input.is_empty() {
                 Punctuated::new()
             } else {
@@ -104,7 +104,7 @@ pub(crate) fn start(
                 Assignments::default()
             };
             schema::finish_input(input)?;
-            Ok((support, facade, terms, lifetimes))
+            Ok((support, profile, terms, lifetimes))
         },
         args,
     )?;
@@ -138,7 +138,7 @@ pub(crate) fn start(
         &quote!(#support),
         "__otaru_resume_context",
         &terms,
-        quote!(facade [#facade] #item),
+        quote!(profile [#profile] #item),
     );
     Ok(quote! {
         #(#[#cfg])*
@@ -159,8 +159,8 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
             word(&state, "support")?;
             let support: TokenStream = bracket(&state)?;
             let lifetimes = SignatureLifetimes::read(&state, &schemas, &keys)?;
-            word(&state, "facade")?;
-            let facade: TokenStream = bracket(&state)?;
+            word(&state, "profile")?;
+            let profile: TokenStream = bracket(&state)?;
             let Function {
                 attrs,
                 vis,
@@ -169,15 +169,7 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
             } = state.parse()?;
             lifetimes.introduce(&mut sig.generics.params)?;
 
-            let mut visible = Vec::new();
-            for input in &sig.inputs {
-                match input {
-                    FnArg::Typed(arg) => otaru_engine::pattern_names(&arg.pat, &mut visible),
-                    FnArg::Receiver(receiver) => {
-                        visible.push(syn::Ident::new("self", receiver.self_token.span))
-                    }
-                }
-            }
+            let parameters = otaru_engine::parameter_names(&sig);
             let mut bindings = Vec::new();
             let mut locals = Vec::new();
             for (index, key) in keys.iter().enumerate() {
@@ -195,15 +187,23 @@ pub(crate) fn resume(input: TokenStream) -> Result<TokenStream> {
             };
             let name = &sig.ident;
             let alias_checks = keys.iter().map(|key| key.alias_checks(&support));
+            let body = syn::parse2(quote!({ #body }))?;
+            let statements =
+                otaru_engine::publish_function_locals(body, parameters, &support).stmts;
+            let profile = (!profile.is_empty()).then(|| {
+                let guard = format_ident!("__otaru_profile", span = Span::mixed_site());
+                quote! {
+                    let #guard = #profile(::core::concat!(::core::module_path!(), "::", ::core::stringify!(#name)));
+                }
+            });
             Ok(quote! {
                 #(#attrs)* #vis #sig {
                     #(#inner_attrs)*
                     #(#alias_checks)*
                     #(let _ = &#locals;)*
                     #support::with_context! { @bindings new [#(#bindings)*] body {
-                        #facade::__otaru_context_host! {
-                            support [#support] name [#name] visible [#(#visible)*] body { #body }
-                        }
+                        #profile
+                        #(#statements)*
                     } }
                 }
             })

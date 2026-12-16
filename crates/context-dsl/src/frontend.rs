@@ -3,11 +3,17 @@ use otaru_engine::{
     Engine,
     generated,
 };
-use proc_macro2::TokenStream;
+use proc_macro2::{
+    Delimiter,
+    TokenStream,
+    TokenTree,
+};
 use quote::quote;
+use syn::ext::IdentExt;
 use syn::parse::{
     Parse,
     ParseStream,
+    Parser,
 };
 use syn::{
     Error,
@@ -18,85 +24,23 @@ use syn::{
     Token,
     braced,
     bracketed,
-    parse_quote,
     punctuated::Punctuated,
 };
 
-use crate::compiler::{
-    prepare_bindings,
-    syntax::syntax,
-};
-
-fn inline_block(cx: &mut CompileContext<'_>, name: &str) -> Result<()> {
-    let name = Ident::new(name, proc_macro2::Span::call_site());
-    let facade = crate::compiler::facade_path(cx.engine())?;
-    let aliases = &syntax(cx.engine())?.block_macro_facades;
-    let qualified = std::iter::once(facade)
-        .chain(aliases)
-        .filter(|path| path.leading_colon.is_some())
-        .map(|path| {
-            let mut path = path.clone();
-            path.segments.push(name.clone().into());
-            path
-        })
-        .collect::<Vec<_>>();
-    cx.inline_block(parse_quote!(#name));
-    for path in qualified {
-        cx.inline_block(path);
-    }
-    Ok(())
-}
-
-/// Compile Rust enclosing this dialect's blocks, retaining lexical bindings
-/// for plugins that analyze captures across block boundaries.
-#[doc(hidden)]
-pub fn expand_host(engine: &Engine, block_name: &str, input: TokenStream) -> Result<TokenStream> {
-    use syn::parse::Parser;
-    mod field {
-        syn::custom_keyword!(support);
-        syn::custom_keyword!(name);
-        syn::custom_keyword!(visible);
-        syn::custom_keyword!(body);
-    }
-
-    Parser::parse2(
-        |input: ParseStream<'_>| {
-            input.parse::<field::support>()?;
-            let support;
-            bracketed!(support in input);
-            support.parse::<Path>()?;
-            input.parse::<field::name>()?;
-            let name;
-            bracketed!(name in input);
-            let name = name.parse::<Ident>()?;
-            input.parse::<field::visible>()?;
-            let visible;
-            bracketed!(visible in input);
-            let mut names = Vec::new();
-            while !visible.is_empty() {
-                names.push(visible.parse()?);
-            }
-            input.parse::<field::body>()?;
-            let body;
-            braced!(body in input);
-            let block = engine.parse_block(body.parse()?)?;
-            let mut compiler = CompileContext::new(engine, names);
-            inline_block(&mut compiler, block_name)?;
-            let plan = compiler.plan_host_block(block)?;
-            let profile =
-                compiler.profile_entry(quote!(concat!(module_path!(), "::", stringify!(#name))));
-            let body = engine.render(&plan);
-            Ok(quote!({ #profile #body }))
-        },
-        input,
-    )
-}
+use crate::compiler::prepare_bindings;
 
 struct Standalone {
     header: Ident,
     values: Vec<(Path, Expr)>,
     visible: Vec<Ident>,
     body: TokenStream,
+}
+
+fn parse_local_list(input: ParseStream<'_>) -> Result<Vec<Ident>> {
+    let visible;
+    bracketed!(visible in input);
+    let names = Punctuated::<Ident, Token![,]>::parse_terminated_with(&visible, Ident::parse_any)?;
+    Ok(names.into_iter().collect())
 }
 
 impl Parse for Standalone {
@@ -118,11 +62,9 @@ impl Parse for Standalone {
         }
         input.parse::<Token![,]>()?;
         let visible = if input.peek(syn::token::Bracket) {
-            let visible;
-            bracketed!(visible in input);
-            let names = Punctuated::<Ident, Token![,]>::parse_terminated(&visible)?;
+            let names = parse_local_list(input)?;
             input.parse::<Token![,]>()?;
-            names.into_iter().collect()
+            names
         } else {
             Vec::new()
         };
@@ -137,27 +79,55 @@ impl Parse for Standalone {
     }
 }
 
-/// Compile a DSL block with inherited context or a standalone `context` header.
-pub fn expand_block(engine: &Engine, block_name: &str, input: TokenStream) -> Result<TokenStream> {
+fn has_header(input: &TokenStream, keyword: &str, delimiter: Delimiter) -> bool {
     let mut tokens = input.clone().into_iter();
-    if matches!(tokens.next(), Some(proc_macro2::TokenTree::Ident(name)) if name == "context")
-        && matches!(tokens.next(), Some(proc_macro2::TokenTree::Group(group)) if group.delimiter() == proc_macro2::Delimiter::Brace)
-        && matches!(tokens.next(), Some(proc_macro2::TokenTree::Punct(token)) if token.as_char() == ',')
-    {
-        return expand_standalone(engine, block_name, input);
-    }
-
-    let protocol = engine.protocol();
-    let block = engine.parse_block(input)?;
-    let mut cx = CompileContext::new(engine, Vec::new());
-    inline_block(&mut cx, block_name)?;
-    let plan = cx.plan(block)?;
-    Ok(quote!(#protocol::render! { plan #plan }))
+    matches!(tokens.next(), Some(TokenTree::Ident(name)) if name == keyword)
+        && matches!(tokens.next(), Some(TokenTree::Group(group)) if group.delimiter() == delimiter)
+        && matches!(tokens.next(), Some(TokenTree::Punct(token)) if token.as_char() == ',')
 }
 
-fn expand_standalone(engine: &Engine, block_name: &str, input: TokenStream) -> Result<TokenStream> {
+/// Compile a DSL block whose emitters can resolve lexical local captures.
+///
+/// Headerless calls inherit the names published by `#[context]`.
+/// Use `locals [name, ...], { ... }` to publish a list in an active context,
+/// or `context { ... }, [name, ...], { ... }` to open a new context as well.
+pub fn expand_block(engine: &Engine, input: TokenStream) -> Result<TokenStream> {
+    if has_header(&input, "context", Delimiter::Brace) {
+        return expand_standalone(engine, input);
+    }
+    let (visible, body) = if has_header(&input, "locals", Delimiter::Bracket) {
+        let (names, body) = Parser::parse2(
+            |input: ParseStream<'_>| {
+                input.parse::<Ident>()?;
+                let names = parse_local_list(input)?;
+                input.parse::<Token![,]>()?;
+                let body;
+                braced!(body in input);
+                Ok((names, body.parse()?))
+            },
+            input,
+        )?;
+        (Some(names), body)
+    } else {
+        (None, input)
+    };
+    let support = crate::compiler::support_path(engine)?;
     let protocol = engine.protocol();
-    let facade = crate::compiler::support_path(engine)?;
+    let mut cx = CompileContext::new(engine, visible.clone().unwrap_or_default());
+    cx.publish_lexical_locals(support.clone());
+    let plan = cx.plan(engine.parse_block(body)?)?;
+    let render = quote!(#protocol::render! { plan #plan });
+    Ok(match visible {
+        Some(names) => quote!(#support::__otaru_with_visible_locals! {
+            [$] locals [#(#names)*] body { #render }
+        }),
+        None => quote!(__otaru_visible_locals! { @body { #render } }),
+    })
+}
+
+fn expand_standalone(engine: &Engine, input: TokenStream) -> Result<TokenStream> {
+    let protocol = engine.protocol();
+    let support = crate::compiler::support_path(engine)?;
     let Standalone {
         header,
         values,
@@ -173,11 +143,11 @@ fn expand_standalone(engine: &Engine, block_name: &str, input: TokenStream) -> R
         });
     let bindings = prepare_bindings(initializers);
     let body = engine.parse_block(body)?;
-    let mut cx = CompileContext::new(engine, visible);
-    inline_block(&mut cx, block_name)?;
+    let mut cx = CompileContext::new(engine, visible.clone());
+    cx.publish_lexical_locals(support.clone());
     let plan = cx.plan(body)?;
     let current = Ident::new("__otaru_current_context", header.span());
-    Ok(quote!(#facade::__otaru_start_block! {
-        current #current bindings #bindings render [#protocol::render] body #plan
+    Ok(quote!(#support::__otaru_start_block! {
+        current #current bindings #bindings render [#protocol::render] body #plan locals [#(#visible)*]
     }))
 }

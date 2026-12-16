@@ -9,6 +9,7 @@ mod key;
 mod lifetimes;
 mod schema;
 mod scoped;
+mod visible_locals;
 
 use proc_macro::TokenStream;
 
@@ -21,8 +22,9 @@ use proc_macro::TokenStream;
 /// lifetime derived from its path. Use `lifetimes(Key = 'a)` for an existing lifetime.
 /// Use `#[context(support = path::to::context, Key + Set)]` to specify the
 /// support path when the default dependency name is unavailable.
-/// Use `facade = path` after the support option if the dialect's host macro
-/// belongs to a separate facade.
+/// A DSL can also request visible Rust bindings through
+/// `otaru_context::with_visible_locals!`.
+/// Use `profile = path` to hold a profiling guard for the function body.
 #[proc_macro_attribute]
 pub fn context(args: TokenStream, item: TokenStream) -> TokenStream {
     finish(function::start(
@@ -76,6 +78,18 @@ pub fn __otaru_context_for_facade(args: TokenStream, item: TokenStream) -> Token
 #[proc_macro]
 pub fn __otaru_resume_context(input: TokenStream) -> TokenStream {
     finish(function::resume(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_finish_visible_locals(input: TokenStream) -> TokenStream {
+    finish(visible_locals::finish(input.into()))
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __otaru_resolve_local_captures(input: TokenStream) -> TokenStream {
+    finish(visible_locals::resolve_captures(input.into()))
 }
 
 #[doc(hidden)]

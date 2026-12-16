@@ -10,5 +10,8 @@ proc-macro = true
 [dependencies]
 proc-macro2 = "1"
 quote = "1"
+syn = "3"
 otaru-context = { path = "../../../..", default-features = false, features = ["key-macros"] }
+otaru-context-dsl = { path = "../../../../../context-dsl", features = ["compiler"] }
+otaru-engine = { path = "../../../../../engine" }
 otaru-context-facade-fixture.workspace = true

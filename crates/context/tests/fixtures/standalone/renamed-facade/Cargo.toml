@@ -8,3 +8,4 @@ publish = false
 renamed-otaru = { package = "otaru", path = "../../../../../..", default-features = false, features = ["support"] }
 otaru-example-context-keys.workspace = true
 otaru-example-macros.workspace = true
+dialect = { package = "otaru-context-standalone-macros", path = "../macros" }

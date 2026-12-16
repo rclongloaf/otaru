@@ -11,6 +11,7 @@ mod parser;
 mod predicate;
 mod syntax;
 mod template;
+mod visible_locals;
 
 pub use bindings::{
     CaptureAnalysis,
@@ -54,6 +55,11 @@ pub use syntax::{
     take_word,
 };
 pub use template::Plan;
+#[doc(hidden)]
+pub use visible_locals::{
+    parameter_names,
+    publish_function_locals,
+};
 
 use proc_macro2::TokenStream;
 

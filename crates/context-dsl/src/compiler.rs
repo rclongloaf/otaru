@@ -8,10 +8,16 @@ use otaru_engine::{
     ParseContext,
     Predicate,
     PrefixPlugin,
+    generated,
     pattern_names,
 };
 use proc_macro2::TokenStream;
+use quote::ToTokens;
 use quote::quote;
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering,
+};
 
 use syn::{
     Attribute,
@@ -39,7 +45,6 @@ pub(crate) mod syntax;
 pub use syntax::{
     ContextKeyRef,
     DialectMetadata,
-    add_block_macro_facade,
     dialect_metadata,
 };
 
@@ -127,6 +132,52 @@ pub fn capture_plan(cx: &CompileContext<'_>, block: &Block, excluded: &[WireId])
     effects::capture_plan(cx, block, excluded)
 }
 
+/// Rust-local captures and the names already known while lowering the block.
+/// Pass the plan to `capture_locals!` in the emitter to obtain the final names.
+pub struct LocalCapturePlan {
+    known: Vec<Ident>,
+    tokens: TokenStream,
+}
+
+impl LocalCapturePlan {
+    /// Names available during lowering for scope and shadowing analysis.
+    pub fn known(&self) -> &[Ident] {
+        &self.known
+    }
+}
+
+impl ToTokens for LocalCapturePlan {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        tokens.extend(self.tokens.clone());
+    }
+}
+
+/// Analyze a body for implicit Rust-local captures.
+/// The emitter resolves the plan in a scope with published lexical names.
+/// Write errors are reported only for bindings present in the enclosing scope.
+pub fn local_capture_plan(
+    cx: &CompileContext<'_>,
+    body: &Block,
+    write_error: &str,
+) -> Result<LocalCapturePlan> {
+    static NEXT_CAPTURE: AtomicUsize = AtomicUsize::new(0);
+    let selector = generated(&format!(
+        "capture_selection_{}",
+        NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let analysis = cx.capture_candidates(body).require_complete()?;
+    let known = cx.known_capture_names(&analysis.bindings);
+    let candidates = analysis.bindings;
+    let writes = analysis
+        .writes
+        .iter()
+        .map(|(name, _)| quote!((#name #write_error)));
+    Ok(LocalCapturePlan {
+        known,
+        tokens: quote!([[#selector] [#(#candidates)*] [#(#writes)*]]),
+    })
+}
+
 /// Return the support path registered for the context and call syntax.
 pub fn support_path(engine: &Engine) -> Result<&syn::Path> {
     syntax::syntax(engine)?.support.as_ref().ok_or_else(|| {
@@ -137,7 +188,7 @@ pub fn support_path(engine: &Engine) -> Result<&syn::Path> {
     })
 }
 
-/// Return the facade for dialect keys and block macros.
+/// Return the facade used by plugins to address dialect keys and runtime exports.
 pub fn facade_path(engine: &Engine) -> Result<&syn::Path> {
     let syntax = syntax::syntax(engine)?;
     match &syntax.facade {
@@ -146,7 +197,7 @@ pub fn facade_path(engine: &Engine) -> Result<&syn::Path> {
     }
 }
 
-/// Set the facade for dialect keys and block macros when runtime support is nested.
+/// Set the plugin facade when the context support module is nested.
 pub fn set_facade_path(engine: &mut Engine, facade: syn::Path) {
     engine.config_mut::<syntax::ContextSyntax>().facade = Some(facade);
 }
@@ -347,8 +398,14 @@ impl PrefixPlugin for ContextClosure {
             })
         })?;
         let body = cx.embed(body)?;
-        closure.body = Box::new(parse_quote!({ #body }));
         let runtime = support_path(cx.engine())?;
+        closure.body = if cx.publishes_lexical_locals() && !names.is_empty() {
+            Box::new(parse_quote!({
+                #runtime::__otaru_with_added_locals! { locals [#(#names)*] body { #body } }
+            }))
+        } else {
+            Box::new(parse_quote!({ #body }))
+        };
         Ok(parse_quote!(#runtime::ctx!(#schema, #closure)))
     }
 }

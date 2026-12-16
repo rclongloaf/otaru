@@ -37,11 +37,7 @@ use syn::{
 
 use crate::{
     Predicate,
-    bindings::{
-        self,
-        Shadowing,
-    },
-    configuration_attributes,
+    bindings,
     graph::Extension,
     operation::{
         Operation,
@@ -145,13 +141,10 @@ impl TransformContext<'_, '_> {
 pub struct CompileContext<'a> {
     engine: &'a Engine,
     names: bindings::LexicalBindings,
+    lexical_locals: Option<Path>,
     local_bindings: BTreeMap<TypeId, Rc<dyn Any>>,
     state: std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any>>,
-    inline_blocks: Vec<Path>,
     transform_macro_statements: bool,
-    in_dsl_block: bool,
-    macro_shadows: bindings::LexicalBindings,
-    inline_selectors: Vec<Stmt>,
     diagnostics: Vec<Option<Error>>,
     parsed: Rc<ParseArena>,
     emissions: Emissions,
@@ -165,13 +158,10 @@ impl<'a> CompileContext<'a> {
         Self {
             engine,
             names,
+            lexical_locals: None,
             local_bindings: BTreeMap::new(),
             state: std::collections::HashMap::new(),
-            inline_blocks: Vec::new(),
             transform_macro_statements: false,
-            in_dsl_block: false,
-            macro_shadows: bindings::LexicalBindings::default(),
-            inline_selectors: Vec::new(),
             diagnostics: Vec::new(),
             parsed: Rc::new(ParseArena::default()),
             emissions: Emissions::default(),
@@ -191,11 +181,6 @@ impl<'a> CompileContext<'a> {
 
     pub fn state<T: 'static>(&self) -> Option<&T> {
         self.state.get(&std::any::TypeId::of::<T>())?.downcast_ref()
-    }
-
-    /// Recognize this macro path as a DSL entry point in a host block.
-    pub fn inline_block(&mut self, path: Path) {
-        self.inline_blocks.push(path);
     }
 
     /// Also run expression transforms over macros written as statements.
@@ -225,80 +210,36 @@ impl<'a> CompileContext<'a> {
             .unwrap_or_default()
     }
 
-    fn inline_shadowing(&self, path: &Path) -> Option<Shadowing> {
-        let is_inline = self.inline_blocks.iter().any(|candidate| {
-            path.leading_colon.is_some() == candidate.leading_colon.is_some()
-                && path.segments.len() == candidate.segments.len()
-                && path
-                    .segments
-                    .iter()
-                    .zip(&candidate.segments)
-                    .all(|(actual, expected)| {
-                        bindings::binding_name(&actual.ident)
-                            == bindings::binding_name(&expected.ident)
-                            && actual.arguments.is_none()
-                            && expected.arguments.is_none()
-                    })
-        });
-        is_inline.then(|| {
-            path.get_ident().map_or(Shadowing::None, |name| {
-                self.macro_shadows.shadowing(name, 0)
-            })
-        })
-    }
-
-    fn inline_block_plan(&mut self, mac: &syn::Macro) -> Result<Plan> {
-        if self.in_dsl_block {
-            let name = &mac.path.segments.last().expect("a macro has a name").ident;
-            let error = Error::new(
-                name.span(),
-                format!(
-                    "nested `{name}!` is not allowed; use a Rust block inside the existing DSL block"
-                ),
-            );
-            // Let Rust discard this diagnostic when the invocation is disabled.
-            return Ok(Plan::raw(error.into_compile_error()));
-        }
-        let block =
-            ParseContext::new(self.engine, &self.parsed).block_tokens(mac.tokens.clone())?;
-        self.with_dsl_block(|cx| cx.block_plan(block))
-    }
-
-    fn with_dsl_block(&mut self, compile: impl FnOnce(&mut Self) -> Result<Plan>) -> Result<Plan> {
-        let previous = std::mem::replace(&mut self.in_dsl_block, true);
-        let result = compile(self);
-        self.in_dsl_block = previous;
-        result
-    }
-
-    fn inline_selector(&mut self, configurations: Vec<Vec<syn::Meta>>) -> Ident {
-        // Let Rust apply the same cfg attributes and splice the selected tokens
-        // at the invocation, preserving the scope of any emitted statements.
-        let selector = self.fresh_ident("inline_selector");
-        self.inline_selectors.push(parse_quote! {
-            #[allow(unused_macros)]
-            macro_rules! #selector {
-                ({$($original:tt)*} {$($inline:tt)*}) => { $($inline)* };
-            }
-        });
-        for attrs in configurations {
-            self.inline_selectors.push(parse_quote! {
-                #(#[#attrs])*
-                #[allow(unused_macros)]
-                macro_rules! #selector {
-                    ({$($original:tt)*} {$($inline:tt)*}) => { $($original)* };
-                }
-            });
-        }
-        selector
-    }
-
     pub fn parsed_operation(&self, mac: &syn::Macro) -> Option<Rc<OperationInfo>> {
         Some(self.parsed.operation(mac)?.info)
     }
 
     pub fn captures(&self, block: &Block) -> crate::CaptureAnalysis {
-        bindings::captures_in(block, self.names.visible(), &self.parsed)
+        bindings::captures_in(block, Some(self.names.visible()), &self.parsed)
+    }
+
+    /// Find free uses and writes that can be resolved against lexical names at emission.
+    pub fn capture_candidates(&self, block: &Block) -> crate::CaptureAnalysis {
+        bindings::captures_in(block, None, &self.parsed)
+    }
+
+    /// Select candidates already known to the engine during lowering.
+    pub fn known_capture_names(&self, candidates: &[Ident]) -> Vec<Ident> {
+        let visible = self.names.visible();
+        candidates
+            .iter()
+            .filter(|name| visible.contains(&bindings::binding_name(name)))
+            .cloned()
+            .collect()
+    }
+
+    /// Publish Rust bindings in emitted fragments through this support module.
+    pub fn publish_lexical_locals(&mut self, support: Path) {
+        self.lexical_locals = Some(support);
+    }
+
+    pub fn publishes_lexical_locals(&self) -> bool {
+        self.lexical_locals.is_some()
     }
 
     pub fn check_boundary(&self, block: &Block) -> Result<()> {
@@ -307,11 +248,6 @@ impl<'a> CompileContext<'a> {
 
     /// Compile the body of a standalone DSL invocation.
     pub fn plan(&mut self, block: ParsedBlock) -> Result<Plan> {
-        self.with_dsl_block(|cx| cx.plan_host_block(block))
-    }
-
-    /// Compile a surrounding Rust block where registered DSL entry macros may be invoked.
-    pub fn plan_host_block(&mut self, block: ParsedBlock) -> Result<Plan> {
         let previous = std::mem::replace(&mut self.parsed, block.arena);
         let result = self.block_plan(block.block);
         self.parsed = previous;
@@ -344,13 +280,30 @@ impl<'a> CompileContext<'a> {
 
     /// Build a plan from an expression whose descendants have been lowered.
     pub fn lowered_expression(&self, expr: &Expr) -> Plan {
+        if self.publishes_lexical_locals() {
+            return self.lowered_block(&parse_quote!({ #expr }));
+        }
         Plan::from_rust(quote!(#expr), &self.emissions)
     }
 
     /// Build a plan from a block whose descendants have been lowered.
     pub fn lowered_block(&self, block: &Block) -> Plan {
+        if let Some(plan) = self.plan_with_locals(block) {
+            return plan;
+        }
         let statements = &block.stmts;
         Plan::from_rust(quote!(#(#statements)*), &self.emissions)
+    }
+
+    fn plan_with_locals(&self, block: &Block) -> Option<Plan> {
+        let support = self.lexical_locals.as_ref()?;
+        let published = crate::visible_locals::extend_locals(
+            block,
+            &quote!(#support),
+            &self.fresh_ident("locals_base"),
+        )?;
+        let statements = &published.stmts;
+        Some(Plan::from_rust(quote!(#(#statements)*), &self.emissions))
     }
 
     pub fn choice_plan(&self, predicate: Predicate, yes: Plan, no: Plan) -> Plan {
@@ -404,7 +357,7 @@ impl<'a> CompileContext<'a> {
         result
     }
 
-    /// Bind an emitter-owned local while compiling an inline block.
+    /// Bind an emitter-owned local while compiling a nested block.
     pub fn with_local_binding<T: 'static, R>(
         &mut self,
         value: T,
@@ -528,29 +481,10 @@ impl CompileContext<'_> {
 
     fn lower_block(&mut self, mut body: Block) -> Block {
         self.names.enter(&[]);
-        self.macro_shadows.enter(&[]);
-        for stmt in &body.stmts {
-            if let Stmt::Item(syn::Item::Use(item)) = stmt {
-                let mut names = Vec::new();
-                collect_imported_names(&item.tree, &mut names);
-                self.macro_shadows
-                    .bind(&names, configuration_attributes(&item.attrs));
-            }
-        }
-        let first_selector = self.inline_selectors.len();
         body.stmts = body
             .stmts
             .into_iter()
             .map(|statement| match statement {
-                Stmt::Item(syn::Item::Macro(item)) if item.mac.path.is_ident("macro_rules") => {
-                    if let Some(name) = &item.ident {
-                        self.macro_shadows.bind(
-                            std::slice::from_ref(name),
-                            configuration_attributes(&item.attrs),
-                        );
-                    }
-                    Stmt::Item(syn::Item::Macro(item))
-                }
                 Stmt::Local(mut local) => {
                     if let Some(init) = local.init.take() {
                         local.init = Some(fold::fold_local_init(self, init));
@@ -562,12 +496,7 @@ impl CompileContext<'_> {
                     Stmt::Local(local)
                 }
                 Stmt::Macro(stmt)
-                    if self.transform_macro_statements
-                        || ParseArena::is_marker(&stmt.mac)
-                        || matches!(
-                            self.inline_shadowing(&stmt.mac.path),
-                            Some(Shadowing::None | Shadowing::Conditional(_))
-                        ) =>
+                    if self.transform_macro_statements || ParseArena::is_marker(&stmt.mac) =>
                 {
                     Stmt::Expr(
                         self.fold_expr(Expr::Macro(ExprMacro {
@@ -580,10 +509,7 @@ impl CompileContext<'_> {
                 stmt => fold::fold_stmt(self, stmt),
             })
             .collect();
-        body.stmts
-            .splice(0..0, self.inline_selectors.drain(first_selector..));
         self.names.leave();
-        self.macro_shadows.leave();
         body
     }
 
@@ -606,37 +532,7 @@ impl CompileContext<'_> {
     fn lower_expr(&mut self, expr: Expr) -> Result<Expr> {
         match expr {
             Expr::Macro(value) if ParseArena::is_marker(&value.mac) => self.operation(value),
-            Expr::Macro(value) => {
-                let emitted = match self.inline_shadowing(&value.mac.path) {
-                    None | Some(Shadowing::Always) => return Ok(Expr::Macro(value)),
-                    Some(Shadowing::None) => {
-                        let plan = self.inline_block_plan(&value.mac)?;
-                        self.embed(plan)?
-                    }
-                    Some(Shadowing::Conditional(configurations)) => {
-                        // Only the active alternative can report errors. Leave the
-                        // original macro in statement or expression position.
-                        let selector = self.inline_selector(configurations);
-                        let path = &value.mac.path;
-                        let tokens = &value.mac.tokens;
-                        let plan = self
-                            .inline_block_plan(&value.mac)
-                            .unwrap_or_else(|error| Plan::raw(error.into_compile_error()));
-                        let protocol = self.engine.protocol();
-                        self.emit(
-                            &parse_quote!(#protocol::__dsl_inline),
-                            quote! {
-                                selector [#selector] original { #path! { #tokens } } plan #plan
-                            },
-                        )?
-                    }
-                };
-                let Expr::Macro(mut embedded) = emitted else {
-                    unreachable!()
-                };
-                embedded.attrs = value.attrs;
-                Ok(Expr::Macro(embedded))
-            }
+            expr @ Expr::Macro(_) => Ok(expr),
             Expr::Closure(closure) => {
                 self.names.enter(&[]);
                 for pat in &closure.inputs {
@@ -658,8 +554,10 @@ impl CompileContext<'_> {
 impl Fold for CompileContext<'_> {
     fn fold_block(&mut self, body: Block) -> Block {
         let mut body = self.lower_block(body);
-        let plan = self.lowered_block(&body);
+        let statements = &body.stmts;
+        let plan = Plan::from_rust(quote!(#(#statements)*), &self.emissions);
         if plan.has_emissions() {
+            let plan = self.plan_with_locals(&body).unwrap_or(plan);
             let expression = self
                 .embed(plan)
                 .expect("a compiled plan is a valid emission");
@@ -722,24 +620,6 @@ impl Fold for CompileContext<'_> {
             }
             parse_quote!(())
         })
-    }
-}
-
-fn collect_imported_names(tree: &syn::UseTree, names: &mut Vec<Ident>) {
-    match tree {
-        syn::UseTree::Path(path) => collect_imported_names(&path.tree, names),
-        syn::UseTree::Name(name) => {
-            names.push(name.ident.clone());
-        }
-        syn::UseTree::Rename(rename) => {
-            names.push(rename.rename.clone());
-        }
-        syn::UseTree::Group(group) => {
-            for item in &group.items {
-                collect_imported_names(item, names);
-            }
-        }
-        syn::UseTree::Glob(_) => {}
     }
 }
 

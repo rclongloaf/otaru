@@ -157,11 +157,3 @@ macro_rules! __dsl_embed {
         $crate::render! { plan $plan }
     };
 }
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __dsl_inline {
-    (payload { selector [$selector:ident] original $original:tt plan $plan:tt }) => {
-        $selector! { $original { $crate::render! { plan $plan } } }
-    };
-}

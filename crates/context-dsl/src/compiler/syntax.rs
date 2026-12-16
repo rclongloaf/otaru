@@ -57,15 +57,6 @@ pub(super) fn wire_tokens(id: WireId) -> TokenStream {
 pub(crate) struct ContextSyntax {
     pub(super) support: Option<Path>,
     pub(super) facade: Option<Path>,
-    pub(crate) block_macro_facades: Vec<Path>,
-}
-
-/// Recognize an additional facade for qualified block macro invocations.
-pub fn add_block_macro_facade(engine: &mut Engine, facade: Path) {
-    engine
-        .config_mut::<ContextSyntax>()
-        .block_macro_facades
-        .push(facade);
 }
 
 /// Source-level keyword metadata for a configured dialect.

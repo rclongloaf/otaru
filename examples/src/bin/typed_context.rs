@@ -306,7 +306,7 @@ fn ordinary_rust_creates_and_merges_contexts() {
                     Factor: val!(Scale) + 2,
                     Offset: val!(Factor) + 3,
                 } {
-                    let scale = localized_view! { #Scale };
+                    let scale = localized_view!(locals [], { #Scale });
                     (scale, val!(Offset), val!(Language).to_owned())
                 }
             };
@@ -324,7 +324,8 @@ fn independent_block_uses_standalone_and_callback_contexts() {
     use otaru_example_macros::inherited_view as independent;
 
     let extra = Box::new(1);
-    let standalone = localized_view! { run(ctx(Scale) move || { #Scale + *extra }) };
+    let standalone =
+        localized_view!(locals [extra], { run(ctx(Scale) move || { #Scale + *extra }) });
     assert_eq!(standalone, 9);
 
     let scales = localized_view!(context { keys::Scale: 2 }, {
@@ -365,7 +366,7 @@ fn a_rust_macro_inside_a_dsl_block_can_call_the_callback() {
         })
     }
 
-    assert_eq!(custom_dsl! { run(ctx(Scale) || { #Scale }) }, 8);
+    assert_eq!(custom_dsl!(locals [], { run(ctx(Scale) || { #Scale }) }), 8);
 }
 
 #[test]
@@ -381,12 +382,12 @@ fn ctx_builds_a_standalone_closure_and_an_argument_to_a_plain_function() {
     }
 
     let extra = Box::new(1);
-    let body = typed_view! {
+    let body = typed_view!(locals [extra], {
         ctx(Scale + Offset) move |value| { value * #Scale + #Offset + *extra }
-    };
+    });
     assert_eq!(run(body), 11);
     assert_eq!(
-        typed_view! { run() with ctx(Scale + Offset) |value| { value * #Scale + #Offset } },
+        typed_view!(locals [], { run() with ctx(Scale + Offset) |value| { value * #Scale + #Offset } }),
         10
     );
 }
@@ -509,7 +510,7 @@ fn dsl_awaits_context_calls_and_passes_async_closures() {
 fn dependency_analysis_uses_the_schema_at_the_call_site() {
     use otaru_example_macros::typed_view;
 
-    let reads = typed_view! {
+    let reads = typed_view!(locals [], {
         let includes_scale = reads_scale {
             use crate::Screen as Set;
             call(Set) receiver.unknown(3)
@@ -518,6 +519,6 @@ fn dependency_analysis_uses_the_schema_at_the_call_site() {
         let rebound = reads_scale { with_context { Scale: 4 } { call(Scale) unknown(3) } };
         let argument = reads_scale { call(Locale) unknown(#Scale) };
         (includes_scale, only_locale, rebound, argument)
-    };
+    });
     assert_eq!(reads, (true, false, false, true));
 }

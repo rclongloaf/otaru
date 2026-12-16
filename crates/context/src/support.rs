@@ -10,6 +10,117 @@ macro_rules! with_current_context {
     };
 }
 
+/// Pass the Rust binding names published by an enclosing scope to a macro.
+///
+/// The continuation receives `@otaru_visible_locals v1 locals [..] input {..}`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! with_visible_locals {
+    (then $next:tt tail $tail:tt) => {
+        __otaru_visible_locals! { v1 then $next tail $tail }
+    };
+}
+
+/// Resolve the local capture plan from the DSL compiler at the emission site.
+/// The continuation receives `@local_captures [..] state {...}`.
+#[macro_export]
+macro_rules! capture_locals {
+    (plan [[$result:ident] $candidates:tt $writes:tt] then $next:tt state $state:tt) => {{
+        // Resolve the names as a sibling of the emitter to keep its child
+        // blocks outside the query's macro expansion stack.
+        __otaru_visible_locals! {
+            v1 then [$crate::__otaru_resolve_local_captures]
+            tail { candidates $candidates writes $writes selector $result }
+        }
+        $result! { candidates $candidates then $next state $state }
+    }};
+}
+
+/// Publish the names of the Rust locals supplied to an emitted block.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_with_visible_locals {
+    ([$d:tt] locals $names:tt body {$($body:tt)*}) => {{
+        #[allow(unused_macros)]
+        macro_rules! __otaru_visible_locals {
+            (@body $d body:tt) => { $d body };
+            (v1 then [$d($d next:tt)+] tail $d tail:tt) => {
+                $d($d next)+! { @otaru_visible_locals v1 locals $names input $d tail }
+            };
+        }
+        $($body)*
+    }};
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_define_locals_base {
+    ([$d:tt] base $base:tt) => {
+        __otaru_visible_locals! {
+            v1 then [$crate::__otaru_define_locals_base] tail { [$d] base $base }
+        }
+    };
+    (@otaru_visible_locals v1 locals [$($names:ident)*] input { [$d:tt] base [$base:ident] }) => {
+        #[allow(unused_macros)]
+        macro_rules! $base {
+            (add [$d($d new:ident)*] then $d next:tt tail $d tail:tt) => {
+                $crate::__otaru_finish_visible_locals! {
+                    then $d next tail $d tail locals [$($names)* $d($d new)*]
+                }
+            };
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_add_visible_locals {
+    (@otaru_visible_locals v1 locals $names:tt input {
+        base [$base:ident] then $next:tt tail $tail:tt
+    }) => {
+        $base! { add $names then $next tail $tail }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_with_added_locals {
+    (locals $names:tt body $body:tt) => {
+        $crate::with_visible_locals! {
+            then [$crate::__otaru_with_added_locals] tail { add $names body $body }
+        }
+    };
+    (@otaru_visible_locals v1 locals [$($outer:ident)*] input {
+        add [$($names:ident)*] body $body:tt
+    }) => {
+        $crate::__otaru_finish_visible_locals! {
+            then [$crate::__otaru_with_added_locals] tail { publish $body }
+            locals [$($outer)* $($names)*]
+        }
+    };
+    (@otaru_visible_locals v1 locals $names:tt input { publish $body:tt }) => {
+        $crate::__otaru_with_visible_locals! { [$] locals $names body $body }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __otaru_select_visible_locals {
+    (then $next:tt tail $tail:tt kept $kept:tt rest []) => {
+        $crate::__otaru_finish_visible_locals! { then $next tail $tail locals $kept }
+    };
+    (then $next:tt tail $tail:tt kept [$($kept:ident)*]
+     rest [names [$($names:ident)*] $($rest:tt)*]) => {
+        $crate::__otaru_select_visible_locals! {
+            then $next tail $tail kept [$($kept)* $($names)*] rest [$($rest)*]
+        }
+    };
+    (then $next:tt tail $tail:tt kept [$($kept:ident)*]
+     rest [conditional $select:ident $($rest:tt)*]) => {
+        $select! { then $next tail $tail kept [$($kept)*] rest [$($rest)*] }
+    };
+}
+
 /// Read a key from the active context as a Rust expression.
 ///
 /// Pass the path to the key and its companion macro. The key must have a
@@ -359,14 +470,6 @@ macro_rules! __otaru_context_set {
         $crate::__otaru_define_context_set! {
             support [$crate] keys $keys visibility $vis name $name
         }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __otaru_context_host {
-    (support $support:tt name $name:tt visible $visible:tt body $body:tt) => {
-        $body
     };
 }
 
